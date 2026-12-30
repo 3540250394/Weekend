@@ -97,6 +97,17 @@ test('/model 清单：带标记和执行底座，当前项仍标 ●',()=>{
  assert.match(text,/○ deepseek-v4\.1-flash-1214 · 执行底座/)
 })
 
+test('模型选择进了终端界面：/ 菜单、Tab 补全、/help 都有 /model，模型不能自己切',async()=>{
+ const reg=await import('./src/registry.mjs')
+ assert.ok(reg.BASIC.includes('model'),'BASIC 里得有 model，否则菜单/补全/help 都看不见')
+ assert.ok(Object.hasOwn(reg.pickerCommands({model:true}),'model'))
+ const completer=reg.completerFor({model:true})
+ assert.deepEqual(completer('/mo')[0],['/model'])
+ assert.ok(reg.helpText({model:true}).includes('/model'))
+ assert.ok(reg.AI_BLOCKED.has('model'),'切模型是人拍板的事，别让模型自己换脑')
+ assert.equal(reg.lookup('/model')?.id,'model')
+})
+
 test('写回 模型.txt：只换第 3 个非空行（空行分组也照原样留，绝不碰 key）',()=>{
  const src='https://api.test/v1\nsk-secret\nold-model\n200000\n'
  assert.equal(writeModelName(src,'claude-opus-5-5'),'https://api.test/v1\nsk-secret\nclaude-opus-5-5\n200000\n')

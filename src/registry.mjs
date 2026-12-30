@@ -82,11 +82,11 @@ export const KEYBINDINGS=[
 const byCmd=new Map()
 for(const a of ACTIONS){for(const c of a.cmds)byCmd.set('/'+c,a)}
 // 用户在界面（/ 菜单、Tab 补全、/help）直接可见的动作：基础交互、Goal/Plan/Todo 与压缩；其余内部功能仍可由模型用 action 调。
-export const BASIC=['new','resume','branch','ask','access','goal','plan','swarm','chahua','panel','feishu','compact','settings','quit']
+export const BASIC=['new','resume','branch','ask','access','goal','plan','swarm','chahua','panel','feishu','compact','settings','model','quit']
 export const PRIMARY=BASIC.map(id=>'/'+(ACTIONS.find(a=>a.id===id)?.cmds[0]||id))
 const BASIC_ACTIONS=BASIC.map(id=>ACTIONS.find(a=>a.id===id)).filter(Boolean)
 // 这些动作不能由模型自行触发：退出/新会话/切频道/启动自主任务/绕过权限审批/交互面板
-export const AI_BLOCKED=new Set(['quit','new','resume','branch','p','group','join','ask','access','stop','allow','deny','cards','work','member','help','chahua','panel','feishu'])
+export const AI_BLOCKED=new Set(['quit','new','resume','branch','p','group','join','ask','access','stop','allow','deny','cards','work','member','help','chahua','panel','feishu','model'])
 export function isDevAllowed(env=process.env){return false}
 export function actionsFor({dev=false,model=true}={}){return ACTIONS.filter(a=>(!a.dev||dev)&&(!a.model||model))}
 export function basicActions({dev=false,model=true}={}){return BASIC_ACTIONS.filter(a=>(!a.model||model))}

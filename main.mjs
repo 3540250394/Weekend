@@ -919,6 +919,37 @@ function approvalPick(arg=''){
  term.openModal({title:'审批等级 · ↑↓ 选择、Enter 生效',items,hint:'↑↓ 或数字 1–4 选等级 · Enter 生效 · Esc 取消',
   query:a,numberKeys:true,onSelect:it=>setApprovalMode(it.id)})
 }
+// 换模型的唯一落点：终端选择器、/model 3、/model 名字 都走这里，保证“改完下一句就生效”。
+function switchModelTo(next){
+ const cur=process.env.WK_MODEL||''
+ if(!next||/\s/.test(next)){show('模型名不能带空格：/model claude-opus-5-5');return false}
+ // 先改 env 再校验：远程实例的 model 是 getter，读的就是这个 env
+ process.env.WK_MODEL=next
+ try{ollama(next)}catch(e){process.env.WK_MODEL=cur;show('切不了：'+e.message);return false}
+ let saved=false
+ if(process.env.WK_REMOTE){
+  try{
+   const p=fileURLToPath(new URL('./模型.txt',import.meta.url))
+   const out=writeModelName(readFileSync(p,'utf8'),next)
+   if(out){writeFileSync(p,out,'utf8');saved=true}
+  }catch{}
+ }
+ try{term.renderInput()}catch{}
+ const tag=tagOf(modelCfg,next)
+ show(`已切到 ${next}${tag?`「${tag}」`:''}${process.env.WK_REMOTE?'（远程 API）':'（本地 Ollama）'}，下一句就用它${saved?'，已写回 模型.txt 下次开机还是它':''}${cur&&cur!==next?`（原来是 ${cur}）`:''}`)
+ return true
+}
+function modelPick(rows){
+ const cur=process.env.WK_MODEL||''
+ const exec=execModel(modelCfg)
+ const items=rows.slice(0,120).map((m,i)=>{
+  const tag=tagOf(modelCfg,m)
+  const badge=[tag,m===exec?'执行底座':''].filter(Boolean).join(' · ')
+  return {id:m,title:`${i+1}. ${m===cur?'●':'○'} ${m}${badge?' · '+badge:''}`,meta:m===cur?'当前':'',hay:`${m} ${badge}`}
+ })
+ term.openModal({title:'切换模型 · ↑↓ 选择、Enter 生效',items,numberKeys:true,
+  hint:'↑↓ 或数字 选 · Enter 切换（下一句生效） · 打字筛选 · Esc 取消',onSelect:it=>switchModelTo(it.id)})
+}
 // ── 交互设置向导：/access /settings /context /feishu /panel 无参进菜单，数字键/方向键/搜索/自由输入 ──
 let wizardStack=[],wizardKey=null
 function wizardCtx(){return {access:accessCfg,approval:approvalMode,context:ctxConfig,
@@ -1300,6 +1331,8 @@ s=s.trim();if(!s)return term.prompt()
   if(!want||/^(list|ls|列表)$/i.test(want)){
    let rows=[],err=''
    try{const got=await listModels();rows=filterChatModels(got.models)}catch(e){err=e.message}
+   // TTY 下直接开选择器（↑↓/数字/打字筛选），这才是“终端界面里的模型选择”；非 TTY 退回文本清单。
+   if(term.ttty&&rows.length)return modelPick(rows)
    return show(modelListText({current:cur,remote,rows,error:err,tags:modelCfg.tags,exec:execModel(modelCfg),guide:guideMode(cur,modelCfg)}))
   }
   let next=want
@@ -1311,21 +1344,7 @@ s=s.trim();if(!s)return term.prompt()
   }else{
    try{const got=await listModels();const rows=filterChatModels(got.models);next=resolveByTag(want,rows,modelCfg)||resolveModel(want,rows)}catch{}
   }
-  if(!next||/\s/.test(next))return show('模型名不能带空格：/model claude-opus-5-5')
-  // 先改 env 再校验：远程实例的 model 是 getter，读的就是这个 env，改完能直接判断通道是否接受
-  process.env.WK_MODEL=next
-  try{ollama(next)}catch(e){process.env.WK_MODEL=cur;return show('切不了：'+e.message)}
-  let saved=false
-  if(remote){
-   try{
-    const p=fileURLToPath(new URL('./模型.txt',import.meta.url))
-    const out=writeModelName(readFileSync(p,'utf8'),next)
-    if(out){writeFileSync(p,out,'utf8');saved=true}
-   }catch{}
-  }
-  try{term.renderInput()}catch{}
-  const tag=tagOf(modelCfg,next)
-  return show(`已切到 ${next}${tag?`「${tag}」`:''}${remote?'（远程 API）':'（本地 Ollama）'}，下一句就用它${saved?'，已写回 模型.txt 下次开机还是它':''}${cur&&cur!==next?`（原来是 ${cur}）`:''}`)
+  return switchModelTo(next)
  }
  if(cmd==='/new'){
   history.delete(scopeKey(room));newConv(hub.db,scopeKey(room));sessions.newSession(room)
