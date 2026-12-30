@@ -57,7 +57,7 @@ function abortError(e,signal,round){
 }
 
 let ACTION_CATALOG_CACHE=null
-export async function agent({root,prompt,generate,signal,approve,emit=()=>{},checkpoint=async()=>{},streamCheckpointMs,updates=[],onSteerApplied=null,askUser=null,onMaxRounds=null,identity='',history=[],context={},contextPolicy={},tools:toolList,permissions,maxRounds=+(process.env.WK_MAX_ROUNDS||500)||500,results:resultStoreParam,now=Date.now,window,timeoutMs,onContext,host,coordinator=false,agents=null,mcp=null,stopHooks=[],tokenBudget=0,fallbackGenerate=null,reactiveCompact=null,returnMeta=false,maxTokensRecovery=true,compactInstruction='',autoCompact=true,autoCompactPct=80,extraRoots=null,evolution=null,onTerminal=null}={}){
+export async function agent({root,prompt,generate,signal,approve,emit=()=>{},checkpoint=async()=>{},streamCheckpointMs,updates=[],onSteerApplied=null,askUser=null,onMaxRounds=null,identity='',history=[],context={},contextPolicy={},tools:toolList,permissions,maxRounds=+(process.env.WK_MAX_ROUNDS||500)||500,results:resultStoreParam,now=Date.now,window,timeoutMs,onContext,host,coordinator=false,agents=null,mcp=null,stopHooks=[],tokenBudget=0,fallbackGenerate=null,reactiveCompact=null,returnMeta=false,maxTokensRecovery=true,compactInstruction='',autoCompact=true,autoCompactPct=80,extraRoots=null,evolution=null,onTerminal=null,onUsage=null}={}){
  const lens=unveil(prompt,history)
  identity=[identity,lens.guide].filter(Boolean).join('\n');history=lens.history
 
@@ -254,6 +254,8 @@ export async function agent({root,prompt,generate,signal,approve,emit=()=>{},che
   let raw
   try{
    raw=await gen([{role:'system',content:built.system},...built.messages],signal,onDelta,{tools:native.length?native:undefined,meta:true,onEvent:onStreamEvent,...(maxTokensOverride?{maxOutputTokens:maxTokensOverride}:{})})
+   // 用量回调：让上层当场算钱。只读不改，异常吞掉，绝不因为记账打断主流程。
+   if(onUsage)try{onUsage({model:raw?.model||gen?.model,usage:raw?.usage,round})}catch{}
   }catch(e){
    if(signal?.aborted)throw abortError(e,signal,round)||e
    const code=e?.code,msg=String(e?.message||'')

@@ -21,6 +21,7 @@ import {createMcpRegistry} from './src/mcp.mjs'
 import {ollama,listModels} from './provider.mjs'
 import {resolveModel,modelListText,writeModelName,filterChatModels} from './src/model-switch.mjs'
 import {loadModelConfig,saveModelConfig,setTag,tagOf,setExec,execModel,resolveByTag,guideMode} from './src/model-tags.mjs'
+import {priceOf,costOf,usageLine,formatCost} from './src/model-cost.mjs'
 import {helpText,completerFor,lookup,canonical,AI_BLOCKED} from './src/registry.mjs'
 import {buildContext,parseCompressRule,filterRevoked,createResultStore} from './src/context.mjs'
 import {parseCompactInstruction,compactMessages,conversationTokens} from './compact.mjs'
@@ -53,8 +54,33 @@ const MODEL_CFG_FILE=path.join(homeDir,'models.json')
 let modelCfg=loadModelConfig(MODEL_CFG_FILE)
 function saveModelCfg(next){modelCfg=next;saveModelConfig(MODEL_CFG_FILE,next);return modelCfg}
 // 执行底座：子代理、并行车道、群聊成员、飞书复盘统一走它；没设就跟着主模型。
-const execName=()=>execModel(modelCfg)||process.env.WK_MODEL||''
+// 回退不能悄悄发生：底座没设时脏活会用主模型的单价跑，第一次就当面说清楚。
+let execFallbackWarned=false
+const execName=()=>{
+ const e=execModel(modelCfg)
+ if(e)return e
+ const m=process.env.WK_MODEL||''
+ if(m&&!execFallbackWarned){
+  execFallbackWarned=true
+  show(`⚠ 执行底座未设置：子代理、并行车道、群聊成员都会跟着主模型 ${m} 跑，按它的单价花钱。设置：/model base deepseek-v4.1-flash-1214`)
+ }
+ return m
+}
 const execGenerate=()=>ollama(execName)
+// 单轮花费提示：只报真的花出去的钱，缺单价就只报 token，不编金额。
+// 阈值默认 12 万 token（一按百万单价就是半美元起跳），可用 WK_COST_WARN_TOKENS 调。
+let lastUsageRound=-1
+function reportUsage({model,usage,round}={}){
+ const slot=round??-1
+ if(slot===lastUsageRound)return
+ lastUsageRound=slot
+ const pin=Number(usage?.prompt_tokens??usage?.promptTokens??usage?.prompt_tokens_total)
+ if(!Number.isFinite(pin)||pin<=0)return
+ const limit=+(process.env.WK_COST_WARN_TOKENS||120000)||120000
+ const cost=costOf(model,pin,usage?.completion_tokens??usage?.outputTokens)
+ if(pin<limit&&!(cost!=null&&cost>=0.05))return
+ show('  └ 本轮花费：'+usageLine(model,pin,usage?.completion_tokens??usage?.outputTokens))
+}
 // 访问权限：默认完全控制；本地终端永远有完全控制，外部入口按等级/名单收紧。
 const ACCESS_FILE=path.join(homeDir,'access.json')
 let accessCfg=loadAccess(ACCESS_FILE)
@@ -667,7 +693,7 @@ async function run(type,arg,opts={}){
    const prior=history.get(scopeKey(r))||[]
    const localPol={...ctxConfig,rules:rulesFor(hub.db,r),layers:{...roomLayers(hub.db,r),...ctxConfig.layers}}
    const lens=unveil(arg,prior,r==='私聊'?path.join(homeDir,'reflection'):null)
-   await readyMcp;const guiding=guideMode(process.env.WK_MODEL,modelCfg);const text=await runAgent({root,prompt:arg,generate:ollama(()=>process.env.WK_MODEL||''),toolList:guiding?filterGuideTools(TOOL_SPECS):undefined,permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:+(process.env.WK_MAX_ROUNDS||500)||500,identity:(r==='私聊'?person.profile():'你是加菲猫，群聊助理。')+'\n'+recall(r)+(guiding?'\n'+GUIDE_SYSTEM:''),history:lens.history,updates:j.updates,context:localPol,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{if(built?.plan?.compressed||built?.plan?.triggered)recordCompression(hub.db,built.plan,{room:r})},
+   await readyMcp;const guiding=guideMode(process.env.WK_MODEL,modelCfg);const text=await runAgent({root,prompt:arg,generate:ollama(()=>process.env.WK_MODEL||''),toolList:guiding?filterGuideTools(TOOL_SPECS):undefined,permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:+(process.env.WK_MAX_ROUNDS||500)||500,identity:(r==='私聊'?person.profile():'你是加菲猫，群聊助理。')+'\n'+recall(r)+(guiding?'\n'+GUIDE_SYSTEM:''),history:lens.history,updates:j.updates,context:localPol,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{if(built?.plan?.compressed||built?.plan?.triggered)recordCompression(hub.db,built.plan,{room:r})},onUsage:reportUsage,
     askUser:async(q,sig)=>{
      const res=await feedbackHub.ask(q,{signal:sig,room:r,timeoutMs:+(process.env.WK_ASK_TIMEOUT_MS||600000)||600000})
      if(Array.isArray(res.answers))for(const a of res.answers)j.askAnswers.push(`${a.question} → ${a.skipped?'（跳过）':(a.other||a.answer)}${a.notes?`（见解：${a.notes}）`:''}`)
@@ -920,14 +946,15 @@ function approvalPick(arg=''){
   query:a,numberKeys:true,onSelect:it=>setApprovalMode(it.id)})
 }
 // 换模型的唯一落点：终端选择器、/model 3、/model 名字 都走这里，保证“改完下一句就生效”。
-function switchModelTo(next){
+function switchModelTo(next,{persist=true}={}){
  const cur=process.env.WK_MODEL||''
  if(!next||/\s/.test(next)){show('模型名不能带空格：/model claude-opus-5-5');return false}
  // 先改 env 再校验：远程实例的 model 是 getter，读的就是这个 env
  process.env.WK_MODEL=next
  try{ollama(next)}catch(e){process.env.WK_MODEL=cur;show('切不了：'+e.message);return false}
  let saved=false
- if(process.env.WK_REMOTE){
+ // --temp：只改这一次会话，不动 模型.txt。贵模型临时看一眼，不该变成下次开机就烧钱。
+ if(persist&&process.env.WK_REMOTE){
   try{
    const p=fileURLToPath(new URL('./模型.txt',import.meta.url))
    const out=writeModelName(readFileSync(p,'utf8'),next)
@@ -936,7 +963,9 @@ function switchModelTo(next){
  }
  try{term.renderInput()}catch{}
  const tag=tagOf(modelCfg,next)
- show(`已切到 ${next}${tag?`「${tag}」`:''}${process.env.WK_REMOTE?'（远程 API）':'（本地 Ollama）'}，下一句就用它${saved?'，已写回 模型.txt 下次开机还是它':''}${cur&&cur!==next?`（原来是 ${cur}）`:''}`)
+ const price=priceOf(next)
+ const money=price?`（$${price.in}/$${price.out} 每百万）`:''
+ show(`已切到 ${next}${tag?`「${tag}」`:''}${process.env.WK_REMOTE?'（远程 API）':'（本地 Ollama）'}${money}，下一句就用它${saved?'，已写回 模型.txt 下次开机还是它（只想这一次用加 --temp）':persist?'':'，仅本次会话，重启回到 '+(cur||'原模型')}${cur&&cur!==next?`（原来是 ${cur}）`:''}`)
  return true
 }
 function modelPick(rows){
@@ -1291,7 +1320,10 @@ s=s.trim();if(!s)return term.prompt()
   // 换模型：只改 process.env.WK_MODEL。provider 里的 generate 每发一次请求都现读 env，
   // 所以已经绑给主对话/子代理/车道/studio 的老实例也会立刻跟着换，不用重启、不用重建对象。
   // 标记与执行底座存在 WK_HOME/models.json：标记是自由文本（写小说/学习讨论），底座位是模型名。
-  const want=(arg||'').trim()
+  const wantRaw=(arg||'').trim()
+  // --temp：只切这一次会话，不写回 模型.txt（临时看一眼贵模型，不让它变成下次开机的默认）
+  const temp=/--temp\b/i.test(wantRaw)
+  const want=wantRaw.replace(/--temp\b/ig,'').trim()
   const cur=process.env.WK_MODEL||''
   const remote=!!process.env.WK_REMOTE
   const [sub,...tail]=want.split(/\s+/)
@@ -1344,7 +1376,7 @@ s=s.trim();if(!s)return term.prompt()
   }else{
    try{const got=await listModels();const rows=filterChatModels(got.models);next=resolveByTag(want,rows,modelCfg)||resolveModel(want,rows)}catch{}
   }
-  return switchModelTo(next)
+  return switchModelTo(next,{persist:!temp})
  }
  if(cmd==='/new'){
   history.delete(scopeKey(room));newConv(hub.db,scopeKey(room));sessions.newSession(room)
@@ -1817,7 +1849,7 @@ if(term.ttty){
  term.home()
  const dir=root.length<24?root:(root.slice(0,2)+'…'+Array.from(root).slice(-Math.min(20,Math.floor(term.cols/2)-4)).join(''))
  const mode=process.env.WK_MODEL?`加菲猫 · ${process.env.WK_REMOTE?'远程模型':'本地模型'}${guideMode(process.env.WK_MODEL,modelCfg)?' · 指导':''}`:'加菲猫 · 本地记录'
- term.printLines(welcome(term.ink,term.cols,dir,mode,{model:process.env.WK_MODEL?(process.env.WK_MODEL+(tagOf(modelCfg,process.env.WK_MODEL)?`「${tagOf(modelCfg,process.env.WK_MODEL)}」`:'')+(process.env.WK_REMOTE?'（远程）':'（本地）')):'没连模型',access:(APPROVAL_MODES.find(x=>x.id===approvalMode)||{}).label||approvalMode,skin:term.ink.name,rows:term.rows}));term.renderInput()
+ term.printLines(welcome(term.ink,term.cols,dir,mode,{model:process.env.WK_MODEL?(process.env.WK_MODEL+(tagOf(modelCfg,process.env.WK_MODEL)?`「${tagOf(modelCfg,process.env.WK_MODEL)}」`:'')+(priceOf(process.env.WK_MODEL)?` $${priceOf(process.env.WK_MODEL).in}/$${priceOf(process.env.WK_MODEL).out}`:'')+(process.env.WK_REMOTE?'（远程）':'（本地）')):'没连模型',access:(APPROVAL_MODES.find(x=>x.id===approvalMode)||{}).label||approvalMode,skin:term.ink.name,rows:term.rows}));term.renderInput()
 }else show(copy.title+'\n'+copy.hello)
 // 开局只留一行状态、一行记忆：细节都能用 /panel /memory /feishu 自己查，
 // 别一上来把五条功能说明书糊在脸上。
