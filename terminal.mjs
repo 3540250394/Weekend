@@ -4,6 +4,7 @@ import {Picker} from './picker.mjs'
 import {MessageBlock} from './message-block.mjs'
 import {Viewport} from './viewport.mjs'
 import {editCard} from './src/edit-diff.mjs'
+import {boardRows,padTo} from './src/lanes.mjs'
 // terminal.mjs — 输入重绘、消息显示、原地进度与增量合并
 // 只管表现层；Hub 接口与命令语义留在 main.mjs。
 import {EventEmitter} from 'node:events'
@@ -166,7 +167,7 @@ export class Terminal extends EventEmitter{
     this.fold=null;this.folds=[];this.burstBuf='';this.burstTimer=null
     this.transcript=[];this.transcriptChars=0 // 已渲染消息原文记录：窗口变化时按新宽度整体重排，历史消息渲染同步更新
     this.closed=false;this._timer=null
-    this.toolFeed=[];this.toolCounts={read:0,search:0};this.taskTree=[];this.runStats=null
+    this.toolFeed=[];this.toolCounts={read:0,search:0};this.taskTree=[];this.runStats=null;this.lanes=[]
     this.runTimer=null;this.turnVerbOffset=0;this.toolTurnExpandedDetails=false
     this._stageAt=0 // 当前阶段（等模型/跑工具/输出）起点：HUD 计时只报阶段耗时，不拿整任务时长冒充「思考中」
     this.modal=null // 会话选择器等模态列表：{title,all,items,query,index,onSelect,onCancel,empty}
@@ -377,13 +378,13 @@ export class Terminal extends EventEmitter{
     // 差分重绘：逐行比较，只重写内容变化的行。整帧重发会让不吃 ANSI 擦除的回显端
     // 把每帧的规则线、提示符、HUD 标签各留一行，越攒越多（"多处了一些东西"）。
     const prev=this._frameLines
+    // 行尾补 \r\n（屏幕末行除外，否则会滚屏）：不吃 ANSI 绝对定位的回显端
+    // 也能分行，避免变化行拼在上一行尾部攒出孤立 '>' 与长横线。
+    const eol=row=>start+row<this.rows?'\r\n':''
     if(prev&&this._frameStart===start){
       // 从帧尾对齐：HUD/流式行都从帧头插入，行数一变按头对齐会把规则线、提示符误判成新行；
       // 输入区固定在帧尾，尾对齐后只有真正变化的行才写。
       const common=Math.min(prev.length,body.length)
-      // 行尾补 \r\n（屏幕末行除外，否则会滚屏）：不吃 ANSI 定位的回显端也能分行，
-      // 不会把变化行拼到上一行尾部，出现"横线 + 标签粘成一长行"的怪输出。
-      const eol=row=>start+row<this.rows?'\r\n':''
       for(let i=0;i<common;i++){
         const bi=body.length-common+i,pi=prev.length-common+i
         if(prev[pi]!==body[bi])this._write(`${OUT}${start+bi};1H${OUT}K`+body[bi]+eol(bi))
@@ -391,7 +392,6 @@ export class Terminal extends EventEmitter{
       for(let i=0;i<body.length-common;i++)this._write(`${OUT}${start+i};1H${OUT}K`+body[i]+eol(i))
       if(prev.length>body.length)this._write(`${OUT}${start+body.length};1H${OUT}J`)
     }else{
-      // 整帧绘制同样补尾换行（屏幕末行除外），避免下一次差分行粘在帧尾标签后面
       const tailNl=start+body.length-1<this.rows?'\r\n':''
       this._write(`${OUT}${start};1H${OUT}J`+body.join('\r\n')+tailNl)
     }
@@ -490,6 +490,36 @@ export class Terminal extends EventEmitter{
   setTaskTree(nodes){
     this.taskTree=Array.isArray(nodes)?nodes:[]
     this.renderInput()
+  }
+  // 车道板：并行任务一人一行，最多 5 行，多的压成一句“还有 n 条”。
+  // 1 秒一跳只为让计时器动；状态跃迁由调用方即时 setLanes，不靠这个定时器。
+  setLanes(lanes=[]){
+    this.lanes=Array.isArray(lanes)?lanes:[]
+    if(this.lanes.length&&!this.laneTimer){
+      this.laneTimer=setInterval(()=>{if(!this.closed&&this.lanes.length)this.renderInput()},1000)
+      this.laneTimer.unref?.()
+    }else if(!this.lanes.length&&this.laneTimer){
+      clearInterval(this.laneTimer);this.laneTimer=null
+    }
+    if(this.ttty)this.renderInput()
+  }
+  _laneLines(){
+    const max=Math.max(2,Math.min(5,Math.floor((this.rows||24)/6)))
+    const {rows,hidden}=boardRows(this.lanes,{cols:this.cols,max,focus:0})
+    const width=Math.max(8,this.cols)
+    const headW=Math.min(10,Math.max(4,Math.floor(this.cols*0.14)))
+    const tailW=6+(rows[0]?.attempt?5:0)
+    const out=rows.map(r=>{
+      const mark=r.cls==='on'||r.cls==='block'?this.ink.accent(r.mark):this.ink.rule(r.mark)
+      const no=this.ink.muted(r.no)
+      const name=r.cls==='on'||r.cls==='block'?this.ink.accent(padTo(r.name,headW)):this.ink.muted(padTo(r.name,headW))
+      const tail=this.ink.muted(`${r.time}${r.attempt?'  '+r.attempt:''}`)
+      const midW=Math.max(6,width-headW-tailW-4)
+      const mid=r.cls==='dim'?this.ink.muted(padTo(r.action||r.short,midW)):padTo(r.action||r.short,midW)
+      return clipToWidth(`${mark} ${no} ${name}${mid} ${tail}`,this.cols)
+    })
+    if(hidden)out.push(clipToWidth(this.ink.muted(`  … 还有 ${hidden} 条在排队`),this.cols))
+    return out
   }
   _toolTitle(name){
     const n=String(name||'tool')
@@ -610,10 +640,10 @@ export class Terminal extends EventEmitter{
     const verbText=rawBase.endsWith('…')?rawBase:rawBase+'…'
     const sym=strWidth('✻')===1?'✻':'✳'
     const tips=[
-      '直接打字或 /chahua 插话，不用等我做完',
-      'Ctrl+O 展开或收起工具明细',
-      '/panel 打开网页反馈面板，网页和终端谁答都快',
-      '/yasuo 一键压缩当前上下文'
+      '直接打字或 /chahua 插话，不用等我做完喵',
+      'Ctrl+O 展开或收起工具明细喵',
+      '/panel 打开网页反馈面板，网页和终端谁答都快喵',
+      '/yasuo 一键压缩当前上下文喵'
     ]
     const tip=tips[Math.floor(sec/8)%tips.length]
     return [
@@ -786,7 +816,7 @@ export class Terminal extends EventEmitter{
     const summary=active.filter(x=>x.state!=='待答').filter(x=>x.state!=='done').map(x=>x.state+': '+x.text)
     const count=active.filter(x=>x.state==='done').length
     if(count&&this.expanded)summary.push(`完成 ${count} · /details`)
-    const status=[hint,this.files.length&&`附件 ${this.files.length} · /files`,this.waitLabel?.(),selected&&`引用 ${selected.actor} #${selected.id}`,this.block?.progress,...summary].filter(Boolean).join(' | ')
+    const status=[hint,this.files.length&&`附件 ${this.files.length} · /files`,this.waitLabel?.(),selected&&`引用 ${selected.actor} #${selected.id}`,this.block?.progress,...summary].filter(Boolean).join(' · ')
     const styled=this.menuSource&&this.ttty&&this.cols>=34&&this.rows>=12
     const p=this.menuSource?'> ':this.promptText
     const rows=visualRows(this.draft,this.cols,p,'  ')
@@ -803,8 +833,21 @@ export class Terminal extends EventEmitter{
     lines.splice(0,from);lines.splice(cap);tr-=from
     const menu=this.choices()
     if(menu&&!this.panel&&!this.reading){
-      const opts=menu.rows().slice(0,Math.max(0,this.rows-lines.length-2)).map(x=>this._lines(x)[0])
-      lines.unshift(...opts);tr+=opts.length
+      // 菜单：最多三条、条间空一行。Windows 终端里中文行高常比字形小，四行紧贴会上下叠字，
+      // 空一行是最便宜也最彻底的办法；中文名在前、命令在后（暗灰），一眼看懂再动手。
+      const avail=Math.max(0,this.rows-lines.length-2)
+      const want=Math.max(1,Math.min(4,Math.floor(avail/2)))
+      const paint=(it)=>{
+        const plain=this._lines(it.text)[0]
+        const i=it.value?plain.lastIndexOf(it.value):-1
+        if(i<0)return it.on?this.ink.accent(plain):plain
+        return (it.on?this.ink.accent(plain.slice(0,i)):plain.slice(0,i))+this.ink.muted(plain.slice(i).trimEnd())
+      }
+      const block=[]
+      for(const it of menu.rows(this.cols-1,want))block.push('',paint(it))
+      if(block.length)block.push('')
+      const cut=block.slice(-Math.max(0,avail))
+      lines.unshift(...cut);tr+=cut.length
     }
     if(this.panel){
       const {items,index,checked}=this.panel,start=Math.max(0,index-2)
@@ -824,14 +867,17 @@ export class Terminal extends EventEmitter{
       lines.unshift(...qLines);tr+=qLines.length
     }
     if(styled){
-      const rule=this.ink.rule('-'.repeat(this.cols-1))
+      const rule=this.ink.rule('─'.repeat(Math.max(8,this.cols-1)))
       const input=lines.findIndex(x=>x.startsWith(p))
       if(input>=0)lines[input]=this.ink.accent(p)+lines[input].slice(p.length)
       lines.unshift(rule);tr++
       const hd=menu?copy.menu:this.draft?'':this.live.size?copy.busy:copy.idle
       const label=this.contextLabel?.()||''
-      const gap=this.cols-strWidth(label)-strWidth(hd)-4
-      lines.push(rule,' '+this.ink.muted(this._lines(' '+label)[0].slice(1))+(gap>1?' '.repeat(gap)+this.ink.muted(hd):''))
+      // 底部只留一条线：线以上是输入区，线以下是“你在哪、能按什么”。不再上下各画一条，
+      // 那是纯装饰，会和中文正文抢注意力。
+      const gap=this.cols-strWidth(label)-strWidth(hd)-2
+      const left=this.ink.muted(this._lines(' '+label)[0].trim())||''
+      lines.push(left+(gap>1?' '.repeat(gap)+this.ink.muted(hd):''))
     }
     if(status){lines.unshift(this.ink.muted(this._lines(status)[0]));tr++}
     // 底部动态区：流式块与活动摘要做尾部窗口，只占有限行；定稿后完整文本才进 scrollback
@@ -862,7 +908,8 @@ export class Terminal extends EventEmitter{
       }
       if(this.ttty){
         const read=this.toolCounts?.read||0,search=this.toolCounts?.search||0
-        const treeLines=(this.taskTree?.length||this.runStats?.active)?this._taskTreeLines():[]
+        // 有车道时让车道板顶掉 taskTree：同一件事不画两遍（车道已经是并行任务的真身）
+        const treeLines=this.lanes?.length?this._laneLines():((this.taskTree?.length||this.runStats?.active)?this._taskTreeLines():[])
         const countLines=(read+search>0)
           ?[clipToWidth(this.ink.muted(this._lines(`  ${search>0?`检索 ${search} 个模式、` :''}${read>0?`读取 ${read} 个文件`:`检索 ${search} 个模式`}${read>0||search>0?'…':''}（${this.expanded?'Ctrl+O 收起':'Ctrl+O 展开'}）`)[0]),this.cols)]
           :[]
@@ -1266,7 +1313,7 @@ export class Terminal extends EventEmitter{
     this.streamers.delete(b.key)
     this._clearDynamic()
     if(publish){
-      const actor=b.lines[0]?.actor||'助理'
+      const actor=b.lines[0]?.actor||'加菲猫'
       const text=b.lines.map(l=>l.text).join('\n')
       if(text){
         const raw=`● ${actor}\n  ${text}`

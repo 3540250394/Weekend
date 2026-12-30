@@ -4,7 +4,8 @@
 //   - 成果、提问、任务状态由 Weekend 侧 push/alert 推回飞书
 //   - 见过的群 / 用户落盘，主动推送指名道姓发；SDK 没装 / 配置关了就静默跳过，不拖垮本体
 // 配置文件：data/feishu_bot.json，兼容 {"feishu_bot":{...}} 与裸 {...} 两种写法。
-import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs'
+import {readFileSync,writeFileSync,mkdirSync,renameSync,createReadStream,statSync} from 'node:fs'
+import {basename,extname} from 'node:path'
 import {dirname,join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
@@ -226,11 +227,11 @@ export function createFeishuBot({configFile=DEFAULT_CONFIG_FILE,targetsFile=DEFA
   return sendText(pick.target,pick.group,t)
  }
  // 分段发：串行 + 260ms 间隔，避开 5 条/秒限流，也保证手机上顺序不乱。
- // opts.exact=true 用于「完整回传终端回答」：逐字切段、不省略、不加编号标签。
+ // 但不再给消息打 [1/3] 这种编号：碎片化本身就是噪音，长内容应该打包成文件，
+ // 所以这里只在超过单条上限时逐字续发，标签一律不加。
  let segChain=Promise.resolve()
  async function pushSegments(text,target='',group=true,opts={}){
-  const exact=opts.exact===true
-  const parts=exact?splitExact(text,Number(opts.maxLen)||1800):splitForFeishu(text,opts)
+  const parts=splitExact(text,Number(opts.maxLen)||1800)
   if(!parts.length)return 0
   if(!online||!client){note('[Feishu] 分段推送失败：机器人未连上');return 0}
   const pick=pickTarget(target,group,{current,data:targets()})
@@ -238,8 +239,7 @@ export function createFeishuBot({configFile=DEFAULT_CONFIG_FILE,targetsFile=DEFA
   const run=async()=>{
    let n=0
    for(let i=0;i<parts.length;i++){
-    const label=!exact&&parts.length>1?`[${i+1}/${parts.length}] `:'' 
-    if(await sendText(pick.target,pick.group,label+parts[i]))n++
+    if(await sendText(pick.target,pick.group,parts[i]))n++
     if(i<parts.length-1)await new Promise(r=>setTimeout(r,260))
    }
    return n
@@ -247,6 +247,42 @@ export function createFeishuBot({configFile=DEFAULT_CONFIG_FILE,targetsFile=DEFA
   const task=segChain.then(run,run)
   segChain=task.then(()=>{},()=>{})
   return task
+ }
+ // 传文件：先传 im/v1/files 拿 file_key，再用 file 消息发过去。
+ // 长回答打包的 .md、终端里生成的图片/文档，都走这一条路 —— 手机上点开就是原文件。
+ async function pushFile(filePath,{target='',group=true,caption='',name=''}={}){
+  if(!online||!client){note('[Feishu] 传文件失败：机器人未连上');return false}
+  const pick=pickTarget(target,group,{current,data:targets()})
+  if(!pick.target){note('[Feishu] 传文件失败：还没记录到目标');return false}
+  let st=null
+  try{st=statSync(filePath)}catch(e){note('[Feishu] 传文件失败：读不到 '+filePath+'：'+e.message);return false}
+  const fileName=name||basename(filePath)
+  const ext=extname(fileName).toLowerCase()
+  const isImage=['.png','.jpg','.jpeg','.webp','.gif'].includes(ext)&&st.size<9*1024*1024
+  try{
+   if(caption)await sendText(pick.target,pick.group,caption)
+   if(isImage){
+    const up=await client.im.v1.image.create({data:{image_type:'message',image:createReadStream(filePath)}})
+    const key=up?.image_key||up?.data?.image_key
+    if(!key){note('[Feishu] 传图失败：没拿到 image_key');return false}
+    const res=await client.im.v1.message.create({params:{receive_id_type:pick.group?'chat_id':'open_id'},
+     data:{receive_id:pick.target,msg_type:'image',content:JSON.stringify({image_key:key})}})
+    if(res&&res.code!==undefined&&res.code!==0){note('[Feishu] 传图失败：'+res.code+' - '+res.msg);return false}
+    rememberFeed('out','[图片] '+fileName,pick.group?'群':'私聊')
+    return true
+   }
+   const up=await client.im.v1.file.create({data:{file_type:'stream',file_name:fileName,file:createReadStream(filePath)}})
+   const key=up?.file_key||up?.data?.file_key
+   if(!key){note('[Feishu] 传文件失败：没拿到 file_key');return false}
+   const res=await client.im.v1.message.create({params:{receive_id_type:pick.group?'chat_id':'open_id'},
+    data:{receive_id:pick.target,msg_type:'file',content:JSON.stringify({file_key:key})}})
+   if(res&&res.code!==undefined&&res.code!==0){note('[Feishu] 传文件失败：'+res.code+' - '+res.msg);return false}
+   rememberFeed('out','[文件] '+fileName,pick.group?'群':'私聊')
+   return true
+  }catch(e){
+   note('[Feishu] 传文件异常：'+e.message)
+   return false
+  }
  }
  // alert=true 时，模型提问 / 任务收工 / 出错主动告诉手机；飞书自己发起的那轮由主程序压掉，免得重复。
  function alert(text){return state.config.alert?push(text):Promise.resolve(false)}
@@ -309,7 +345,7 @@ export function createFeishuBot({configFile=DEFAULT_CONFIG_FILE,targetsFile=DEFA
   try{await onText({...m,reply:text=>push(text,m.target,m.group)})}
   catch(e){note('[Feishu] Weekend 回调出错：'+e.message);push('出错：'+e.message,m.target,m.group).catch(()=>{})}
  }
- return {start,stop,push,pushSegments,alert,setAlert,status,targets,rememberFeed,logs:()=>logs.slice(),
+ return {start,stop,push,pushSegments,pushFile,alert,setAlert,status,targets,rememberFeed,logs:()=>logs.slice(),
   get config(){return state.config},get online(){return online},
   isOnline:()=>online,current:()=>current,_handleEvent:onEvent}
 }

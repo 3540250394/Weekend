@@ -4,8 +4,8 @@ import {randomUUID} from 'node:crypto'
 
 export const BATCH_SIZE = 3
 const PRIORITY_TERMS = ['千层面', '沙发', '睡觉', '睡个', '午睡', '躺平']
-const VERDICT_WORDS = /^(?:够了|可以了|行了|结案|就这样|完事了?|达标了?|成了|结束目标|目标完成|不用做了)[。！!～~ ]*$/
-const CONTINUE_WORDS = /^(?:继续|接着推|下一步|推一批|继续推|往下走|开工|接着做)[。！!～~ ]*$/
+const VERDICT_WORDS = /^(?:够了|可以了|行了|结案|就这样|完事了?|达标了?|成了|结束目标|目标完成|不用做了)[喵呜。！!～~ ]*$/
+const CONTINUE_WORDS = /^(?:继续|接着推|下一步|推一批|继续推|往下走|开工|接着做)[喵呜。！!～~ ]*$/
 
 const text = v => String(v ?? '').trim()
 const stamp = () => Date.now()
@@ -197,7 +197,7 @@ export function createGoalFlow(db) {
       return `当前目标：${g.objective}\n本批次最多推进 ${pending.length} 步，按顺序做：\n${list}\n\n` +
         '规则：只推进这些步骤；做完一步就用 action 调 todo <编号> done 勾掉；' +
         '做完本批次就停下交成绩单（做了什么 / 卡在哪 / 下一步）。' +
-        '不要宣布目标完成，完成只能由老板亲自拍板；不查编译、不跑测试、不看 git。'
+        '不要宣布目标完成，完成只能由伟大的加菲猫大人亲自拍板；不查编译、不跑测试、不看 git。'
     },
 
     // 批次结束：产出成绩单；连续两次无进展或失败只刹停问人，不自动 block
@@ -284,14 +284,14 @@ export function createGoalFlow(db) {
         }
       } else lines.push('', '还没有计划步骤。说「计划：先睡沙发，再做千层面」或敲 /plan 先睡沙发|做千层面')
       if (g.report) lines.push('', renderReport(g.report))
-      lines.push('', '拍板：够了 / 继续 / 改目标 / 先睡 / 交给乔恩 · /goal /plan /todo')
+      lines.push('', '拍板：够了 / 继续 / 改目标 / 先睡 / 交给乔恩 · /goal /plan')
       return lines.join('\n')
     },
   }
 }
 
 export function renderReport(report, { stalled = false } = {}) {
-  if (stalled) return '连续两次没进展，先停一下：卡住了，还是先睡？'
+  if (stalled) return '连续两次没进展，先停一下喵：卡住了，还是先睡？'
   const lines = ['成绩单']
   lines.push(report.did.length ? '做了：' + report.did.join('；') : '这轮没动')
   if (report.blocked) lines.push('卡在：' + report.blocked)

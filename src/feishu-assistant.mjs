@@ -23,6 +23,8 @@ export const DEFAULT_CONFIG={
  reflectMinTurns:4,      // 至少新增几条聊天才复盘
  quietHours:'',          // 免打扰时段，如 "23:00-08:00"
  maxPushesPerHour:30,    // 主动推送上限（按真实分段条数计），防刷屏
+ longAsFile:900,         // 超过这个字数就不再在聊天里铺开，打包成 .md 文件发过去
+ pushDir:'',             // 打包文件落盘目录；留空用 data/push
 }
 
 function readState(file){
@@ -77,15 +79,57 @@ export function compactProgress(text,opts={}){
   if(!l||l.length<2)continue
   if(/^[\s│└─·❯●✓○⏱❓📴📶🌙✅⚠️👀🧭⏰🔕📖]+$/.test(l))continue
   if(/^❯/.test(l))continue
-  if(/^●\s*(助理|你|系统)/.test(l))continue
+  if(/^●\s*(加菲猫|你|系统)/.test(l))continue
   if(/有新消息/.test(l))continue
   l=l.replace(/^[\s│└─·]+/,'').trim()
   if(!l||l.length<2)continue
-  if(/^(实时反馈面板已就绪|飞书助理已上线|已带上最近|聊天记忆恢复失败|离线记录模式)/.test(l))continue
+  if(/^(面板 \/panel|聊天 \d+ 条已回带|实时反馈面板已就绪|飞书助理已上线|已带上最近|聊天记忆恢复失败|离线记录模式)/.test(l))continue
   if(/^用法：/.test(l))continue
+  // 开机横幅与状态行不该往手机推：一次重启就刷三条，手机上全是「醒了」「飞书：长连接已连上」
+  if(/^Weekend(\s·.*)?$/.test(l))continue
+  if(/^醒了[。…]|^睡了[。…]/.test(l))continue
+  if(/^飞书[：:]/.test(l))continue
+  if(/^(目录|模型|权限|皮肤)\s/.test(l))continue
   out.push(l)
  }
  return [...new Set(out)].join('\n')
+}
+
+const pad2=n=>String(n).padStart(2,'0')
+// 推送前的清洗：短话保持短，错误只留一句人话。
+// 以前的「出岔子：模型服务 HTTP 403: {"error":{"message":"用户额度不足"...}}」整段 JSON 直接糊到手机上，
+// 既看不懂又占屏，这里把 message 抠出来，其余细节留给终端。
+export function tidyPush(text){
+ let s=String(text??'').replace(/\r/g,'')
+ // 旧分段编号（[1/3] 之类）一律抹掉
+ s=s.replace(/^[ \t]*\[\d+\/\d+\][ \t]*/gm,'')
+ s=s.replace(/[ \t]+$/gm,'')
+ // 错误里的 JSON：抠出 message/msg 当一句话，再按状态码补个人话后缀
+ s=s.replace(/HTTP\s*(\d{3})\s*[:：]?\s*(\{[\s\S]{0,400}?\})/g,(all,code,json)=>{
+  let msg=''
+  const m=/"message"\s*:\s*"([^"]{1,200})"|"msg"\s*:\s*"([^"]{1,200})"/.exec(json)
+  if(m)msg=m[1]||m[2]||''
+  if(!msg)msg='服务没答应'
+  const n=Number(code)
+  const hint=n===401?'（key 或权限不对）':n===403?'（多半是额度/权限，不是代码坏了）':n===429?'（被限流，等一会儿再试）':n>=500?'（对面服务挂了，过会儿再来）':''
+  return `${msg}${hint}`
+ })
+ // 剩下没被包进 HTTP xxx 的裸 JSON 尾巴：截掉，别让它跟着推送刷屏
+ s=s.replace(/\s*\{["\s]*error["\s]*:[\s\S]{0,400}$/g,'')
+ return s.replace(/\n{3,}/g,'\n\n').trim()
+}
+
+// 长内容落成 Markdown 文件：手机上点开就是完整原文，不在聊天里铺几百行。
+export function packMarkdown(text,{dir,title='',nowMs=Date.now()}={}){
+ const out=dir||join(DATA_DIR,'push')
+ mkdirSync(out,{recursive:true})
+ const d=new Date(nowMs)
+ const stamp=`${d.getFullYear()}${pad2(d.getMonth()+1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}`
+ const t=String(title||'推送').replace(/[\\/:*?"<>|\s]+/g,'-').replace(/^-+|-+$/g,'').slice(0,24)||'推送'
+ const file=join(out,`${stamp}-${t}.md`)
+ const head=`# ${title||'Weekend 推送'}\n\n- 时间：${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}\n- 字数：${Array.from(String(text)).length}\n\n---\n\n`
+ writeFileSync(file,head+String(text)+'\n','utf8')
+ return file
 }
 
 // 助理指令优先于「把这句话当终端输入」。返回 null 表示不是指令，退回对话通道。
@@ -122,7 +166,7 @@ export function detectEvents(snap,prev,cfg,now){
  const q=(snap.pending||[])[0]
  if(q&&q.askedAt&&now-q.askedAt>=c.questionMs)
   out.push({key:'question:'+q.id,repeat:c.questionMs*2,
-   text:`❓ 助理等你拍板 ${fmtDuration(now-q.askedAt)}：「${clipLine(q.question,60)}」，在飞书直接回编号或你的想法。`})
+   text:`❓ 加菲猫等你拍板 ${fmtDuration(now-q.askedAt)}：「${clipLine(q.question,60)}」，在飞书直接回编号或你的想法。`})
  if(snap.online===false&&prev&&prev.online!==false)
   out.push({key:'offline',repeat:60000,text:'📴 飞书长连接断了，正在重连，连上我再报一声。'})
  if(snap.online===true&&prev&&prev.online===false)
@@ -162,7 +206,7 @@ export function reflectDigest({msgs=[],snap=null,cfg=null}={}){
  const lines=['🧭 复盘（最近 '+recent.length+' 条）']
  lines.push(g?`· 在推：${clipLine(g.objective,50)}（${(g.steps||[]).length-todo.length}/${(g.steps||[]).length} 步）`:'· 在推：没立目标，想到啥直接说一句')
  if(lastUser)lines.push(`· 你最后说：${clipLine(lastUser.content,90)}`)
- if(lastAi)lines.push(`· 助理最后回：${clipLine(lastAi.content,90)}`)
+ if(lastAi)lines.push(`· 加菲猫最后回：${clipLine(lastAi.content,90)}`)
  const risks=events.map(e=>e.text.replace(/^[^\s]+\s/,'')).slice(0,2)
  lines.push(risks.length?`· 我看到的坎：${risks.join('；')}`:'· 我看到的坎：暂无卡住、掉线或晾着的提问')
  lines.push(todo.length?`· 下一步：${clipLine(todo[0].text,70)}`:'· 下一步：没有排队的事，定一个或直接让我盯')
@@ -176,7 +220,8 @@ export const ASSISTANT_HELP=[
  '· 安静 30 / 免打扰 2 小时 —— 临时静默',
  '· 提醒 20分钟 后 看一眼编译结果 —— 到点提醒',
  '· 帮助 —— 这份清单',
- '其余的话照旧送进终端让助理干活；终端任务进度我会精简同步、分段发，不倒刷屏长文。'
+ '其余的话照旧送进终端让加菲猫干活；终端那边只跟你聊三件事：收工了、出岔子了、等你拍板。',
+ '长内容不铺在聊天里，打包成 md 文件发过去，点开就是全文。'
 ].join('\n')
 
 export function createFeishuAssistant({bot,collect,stateFile=DEFAULT_STATE_FILE,reflectLog=DEFAULT_REFLECT_LOG,generate=null,now=()=>Date.now(),onLog=null}={}){
@@ -207,15 +252,25 @@ export function createFeishuAssistant({bot,collect,stateFile=DEFAULT_STATE_FILE,
   if(state.pushTimes.length>=state.maxPushesPerHour)return false
   return true
  }
- // 默认分段发：bot.pushSegments 按行拆短消息逐条发；短内容自然就是一条。
+ // 默认整条发：短话就一句话；超过 longAsFile 就打包成 .md 文件推过去。
+ // 以前按行拆成 [1/3][2/3]…，手机上全是碎片，长文还一屏一屏地刷。
  function send(text,key,repeat,force=false,segments=true,priority=false){
-  if(!text||!gated(key,repeat,force,priority))return false
+  const body=tidyPush(text)
+  if(!body||!gated(key,repeat,force,priority))return false
   state.pushTimes.push(now());if(key)state.sent[key]=now();save()
-  const fn=segments&&bot?.pushSegments?bot.pushSegments.bind(bot):bot?.push?.bind(bot)
-  Promise.resolve(fn?fn(text):false).then(n=>{
-   // 分段批次按真实条数计入每小时上限，别让一批 8 条只算 1 条。
-   if(segments&&typeof n==='number'&&n>1){for(let i=1;i<n;i++)state.pushTimes.push(now());save()}
-  }).catch(e=>note('推送失败：'+e.message))
+  const chars=Array.from(body.replace(/\n/g,'')).length
+  const limit=Math.max(200,Number(state.longAsFile)||900)
+  if(chars>limit&&bot?.pushFile){
+   const title=clipLine(body.split('\n').find(l=>l.trim()&&!/^[·•-]/.test(l.trim()))||'Weekend 推送',40)
+   try{
+    const file=packMarkdown(body,{dir:state.pushDir||undefined,title})
+    Promise.resolve(bot.pushFile(file,{caption:`📄 ${title} · ${chars} 字，太长没在聊天里铺，点开文件看`}))
+     .catch(e=>note('推送文件失败：'+e.message))
+    return true
+   }catch(e){note('打包失败，退回直发：'+e.message)}
+  }
+  const fn=bot?.push?.bind(bot)
+  Promise.resolve(fn?fn(body):false).catch(e=>note('推送失败：'+e.message))
   return true
  }
  // ── 终端进度镜像：只收状态/进度精华，攒一小窗后拆成多条短消息发 ──
@@ -234,7 +289,9 @@ export function createFeishuAssistant({bot,collect,stateFile=DEFAULT_STATE_FILE,
   if(mirrorSeen.has(k)&&now()-mirrorSeen.get(k)<60000)return false
   mirrorSeen.set(k,now())
   mirrorBuf.push(s)
-  if(mirrorBuf.join('\n').length>600){flushMirror();return true}
+  // 门槛放到 2000 字：一大段长回答攒成整块，最后落成一个 .md，
+  // 而不是每 600 字就切一段推手机（以前那种 [i/n] 碎段的来源）。
+  if(mirrorBuf.join('\n').length>2000){flushMirror();return true}
   if(!mirrorTimer){
    mirrorTimer=setTimeout(()=>{mirrorTimer=null;flushMirror()},Math.max(200,Number(state.mirrorMs)||1200))
    mirrorTimer.unref?.()
@@ -315,9 +372,13 @@ export function createFeishuAssistant({bot,collect,stateFile=DEFAULT_STATE_FILE,
  function noteEvent(kind,detail=''){
   const t=now()
   state.lastActivityAt=t;save()
-  if(kind==='done')send('✅ 收工：'+clipLine(detail,100),'done:'+clipLine(detail,40),60000,false,true,true)
-  else if(kind==='fail')send('⚠️ 出岔子：'+clipLine(detail,100),'fail:'+clipLine(detail,40),60000,false,true,true)
-  else if(kind==='asked')send('❓ 助理问你：'+clipLine(detail,100),'ask:'+clipLine(detail,40),60000)
+  const d=tidyPush(detail)
+  if(!d)return
+  const k=clipLine(d,40)
+  // 这三类只在「收工 / 出岔子 / 等你拍板」时开口。长内容由 send 自动打包成文件，这里不再砍字。
+  if(kind==='done')send('✅ 收工：'+d,'done:'+k,60000,false,true,true)
+  else if(kind==='fail')send('⚠️ 出岔子：'+d,'fail:'+k,60000,false,true,true)
+  else if(kind==='asked')send('❓ 加菲猫问你：'+d,'ask:'+k,60000)
  }
  async function handle(text,m){
   const c=parseCommand(text)
@@ -353,11 +414,19 @@ export function createFeishuAssistant({bot,collect,stateFile=DEFAULT_STATE_FILE,
    lastPostN:state.lastPostN,pendingReminders:state.reminders.filter(r=>!r.done).length,
    reflections:reflections(20).length,
    pushesLastHour:state.pushTimes.filter(t=>Number(t)>now()-3600000).length,
-   quietHours:state.quietHours,maxPushesPerHour:state.maxPushesPerHour}
+   quietHours:state.quietHours,maxPushesPerHour:state.maxPushesPerHour,longAsFile:Number(state.longAsFile)||900,pushDir:state.pushDir||''}
  }
  function setWatch(on){state.watch=!!on;save();return state.watch}
  function setEcho(on){state.echo=!!on;save();return state.echo}
  function setMirror(on){state.mirror=!!on;save();return state.mirror}
- return {start,stop,tick,handle,noteEvent,reflect,status,setWatch,setEcho,setMirror,mirror,flushMirror,send,reflections,
+ // 直接把终端里的文件/图片甩到手机：/push 路径 走这条，不经过中间那层文字。
+ async function sendFile(filePath,{caption=''}={}){
+  if(!bot?.pushFile)return {ok:false,reason:'机器人不支持传文件'}
+  if(state.snoozeUntil>now())return {ok:false,reason:'正在免打扰'}
+  const ok=await bot.pushFile(filePath,{caption:tidyPush(caption)})
+  if(ok){state.pushTimes.push(now());save()}
+  return {ok,reason:ok?'':'传文件失败，看终端日志'}
+ }
+ return {start,stop,tick,handle,noteEvent,reflect,status,setWatch,setEcho,setMirror,mirror,flushMirror,send,sendFile,reflections,
   logs:()=>logs.slice(),get config(){return state},get state(){return state}}
 }

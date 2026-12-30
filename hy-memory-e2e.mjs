@@ -114,7 +114,7 @@ await runCase('H02','失败面·语义','Semantic precision：否定/范围/条�
 // H03 Plain recall：三跳直接召回
 await runCase('H03','失败面·召回','Plain recall：三跳检验核心事实可回答',()=>{
  const {mem,db}=makeBank(sandbox('h03'))
- capture(mem,'记住：助理的罐头仓库编号 CW-50，库存 50 种口味',{room:'私聊',project:'/p'})
+ capture(mem,'记住：加菲猫的罐头仓库编号 CW-50，库存 50 种口味',{room:'私聊',project:'/p'})
  const q='罐头仓库编号和库存口味数是多少'
  const block=recall(mem,q,{root:'/p'}).items.map(x=>x.text).join('\n')
  const ans=frozenReader(block,q)
@@ -174,9 +174,9 @@ await runCase('H07','失败面·陷阱','Trap probes：寒暄/元摘要/助手�
 // H08 Content not meta：存事实本身而非元摘要
 await runCase('H08','失败面·内容','Content not meta：正文为事实本身而非转述包装',()=>{
  const {mem,db}=makeBank(sandbox('h08'))
- capture(mem,'记住：沙发归助理独占，乔恩不得占用',{room:'私聊',project:'/p'})
+ capture(mem,'记住：沙发归加菲猫独占，乔恩不得占用',{room:'私聊',project:'/p'})
  const text=mem.query({})[0]?.text||''
- const ok=text==='沙发归助理独占，乔恩不得占用'&&!/用户说|用户提到|这是一条|记录如下/.test(text)
+ const ok=text==='沙发归加菲猫独占，乔恩不得占用'&&!/用户说|用户提到|这是一条|记录如下/.test(text)
  db.close()
  return {pass:ok,expected:'正文精确等于事实本身，无元摘要包装',actual:`正文=${text}`,metrics:{}}
 })

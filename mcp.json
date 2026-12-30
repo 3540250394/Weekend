@@ -1,5 +1,13 @@
 {
   "mcpServers": {
+    "chatcut_desktop": {
+      "command": "cmd.exe",
+      "args": ["/d", "/c", "%APPDATA%\\ChatCut\\chatcut-mcp.cmd"]
+    },
+    "jianying": {
+      "command": "cmd.exe",
+      "args": ["/d", "/c", "npx", "-y", "--registry=https://registry.npmjs.org/", "@capcut/jianying-mcp@latest"]
+    },
     "yipai": {
       "command": "python",
       "args": [

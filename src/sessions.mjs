@@ -3,7 +3,7 @@ import {randomBytes} from 'node:crypto'
 const TITLE_MAX = 36
 const CHAT_KINDS = new Set(['turn', 'reply', 'correct', 'quote'])
 // 开机记忆：把持久 posts 里的最近聊天轮次还原成模型可直接用的 {role,content} 历史。
-// 纯函数，只认聊天轮次（turn/reply/correct/quote）与「你 / 助理」两个发言人，工具、系统、卡片一律不进上下文。
+// 纯函数，只认聊天轮次（turn/reply/correct/quote）与「你 / 加菲猫」两个发言人，工具、系统、卡片一律不进上下文。
 export function chatHistoryFromPosts(rows, limit = 24) {
   const n = Math.max(0, Math.trunc(Number(limit) || 0))
   if (!n || !Array.isArray(rows)) return []
@@ -13,7 +13,7 @@ export function chatHistoryFromPosts(rows, limit = 24) {
     if (r && typeof r.doc === 'string') { try { m = JSON.parse(r.doc) } catch { continue } }
     if (!m || typeof m !== 'object') continue
     if (!CHAT_KINDS.has(m.kind)) continue
-    if (m.from !== '你' && m.from !== '助理') continue
+    if (m.from !== '你' && m.from !== '加菲猫') continue
     const body = String(m.body ?? '').trim()
     if (!body) continue
     out.push({role: m.from === '你' ? 'user' : 'assistant', content: body})

@@ -9,7 +9,7 @@ import outline_flow as flow
 import profiles
 from style_reverse import run as reverse_style
 
-app=FastMCP('yipai',instructions='Vue 界面任务先 vue_design，再按需求编写单文件组件调用 vue_build，失败按报错修复。thinking 工程先调用 discover(start)，按返回的 next 自主推进到证据边界；只有结果需要人实测才停。小说默认随心构思，允许暂名与一句原话。新章先读brief。随心构思：只接作者舍不得的一点，顺时不打断，卡住沿最后一个具体动作最多问一句，不卡不问。禁止按格盘问、代定、强造反转。先守26边界。口述不是定稿，旁支不入正文。接=沿落点问一句；岔=记停点后跟新念头；回=恢复落点；收=只交一页九藏；复讲=只给一行原词提示，等作者复述。改衡先确认，旧衡放旁支。 synopsis 30追加原话，29收页，正文前给骨架等确认；确认前不成文，不发布。用synopsis逐轮改一处。书稿仅是素材。先读 brief 与素材，Claude 自己构思。编辑产生不可变 take；分叉直接用同一父 take。审查 preview 后，仅在作者明确授权采用该版本时调用 publish。不要调用网页或外部模型。')
+app=FastMCP('yipai',instructions='落日狂想与 ChatCut 联用先读 motion_chatcut；通过独立 chatcut_desktop 核实本地工程，不以本规范代替连接。落日狂想与剪映联用先调用 motion_jianying 读取本地交接规范，再用 motion_design 构思。剪映任务先调用 jianying_guide，再使用独立 jianying MCP；本服务不代提交、导出或消耗积分。HyperFrames 动画任务先调用 motion_design 获取完整视觉规则和剪辑谱，编写代码后用 motion_validate 校验当前工程。Vue 界面任务先 vue_design，再按需求编写单文件组件调用 vue_build，失败按报错修复。thinking 工程先调用 discover(start)，按返回的 next 自主推进到证据边界；只有结果需要人实测才停。小说默认随心构思，允许暂名与一句原话。新章先读brief。随心构思：只接作者舍不得的一点，顺时不打断，卡住沿最后一个具体动作最多问一句，不卡不问。禁止按格盘问、代定、强造反转。先守26边界。口述不是定稿，旁支不入正文。接=沿落点问一句；岔=记停点后跟新念头；回=恢复落点；收=只交一页九藏；复讲=只给一行原词提示，等作者复述。改衡先确认，旧衡放旁支。 synopsis 30追加原话，29收页，正文前给骨架等确认；确认前不成文，不发布。用synopsis逐轮改一处。书稿仅是素材。先读 brief 与素材，Claude 自己构思。编辑产生不可变 take；分叉直接用同一父 take。审查 preview 后，仅在作者明确授权采用该版本时调用 publish。不要调用网页或外部模型。')
 
 def check(book):
     b=lib.base(book)
@@ -40,7 +40,7 @@ def catalog(book:str|None=None)->dict[str,object]:
     return dict(profile=p,chapters=lib.chapters(book),takes=takes)
 
 @app.tool()
-def brief(book:str,number:int,query:str='',skill:Literal['叶飞','voice','write','review','feel','sight','length']='叶飞')->dict[str,object]:
+def brief(book:str,number:int,query:str='',skill:Literal['style','voice','write','review','feel','sight','length']='style')->dict[str,object]:
     """查看风味、全书计划、作者钉住和前文。忽略旧输出协议，只借创作手法。"""
     check(book)
     template=profiles.load(book)
@@ -463,5 +463,41 @@ def vue_build(source: str = '') -> dict:
     if result.returncode:
         raise ValueError(result.stderr.decode('utf8', 'replace')[:3000])
     return json.loads(result.stdout)
+
+@app.tool()
+def motion_design() -> dict:
+    """读取东方诗性视觉引擎完整原稿、PixiJS 规则、剪辑谱及 HyperFrames 入口路径。"""
+    from motion import design
+    return design()
+
+@app.tool()
+async def motion_validate(full: bool = False) -> dict:
+    """校验本地 visual-engine 工程。默认静态 lint；full=True 启动 HyperFrames 浏览器检查，不导出或发布。"""
+    import anyio
+    from motion import run
+    return await anyio.to_thread.run_sync(run, 'check' if full else 'lint')
+
+@app.tool()
+def motion_chatcut() -> dict:
+    """读取落日狂想交接给 ChatCut Desktop 的规则，不操作工程。"""
+    from motion import run
+    return run('chatcut')
+
+@app.tool()
+def motion_jianying() -> dict:
+    """读取落日狂想到剪映的交接规则；只读，不创建工程或提交任务。"""
+    from motion import run
+    return run('jianying')
+
+@app.tool()
+def jianying_guide(reference: str = '') -> str:
+    """读取已安装的 jianying-create 技能；reference 留空读取主文档，或填写 references 下的文件名。"""
+    root = Path.home() / '.claude' / 'skills' / 'jianying-create'
+    if not reference:
+        return (root / 'SKILL.md').read_text(encoding='utf8')
+    allowed = {p.name: p for p in (root / 'references').glob('*.md')}
+    if reference not in allowed:
+        raise ValueError('未知剪映参考文档')
+    return allowed[reference].read_text(encoding='utf8')
 
 if __name__=='__main__':app.run(transport='stdio')

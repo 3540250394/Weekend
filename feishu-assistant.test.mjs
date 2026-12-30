@@ -6,7 +6,7 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {
  readAssistantConfig,parseCommand,inQuietHours,fmtDuration,compactProgress,
- detectEvents,watchDigest,reflectDigest,createFeishuAssistant
+ detectEvents,watchDigest,reflectDigest,createFeishuAssistant,tidyPush,packMarkdown
 } from './src/feishu-assistant.mjs'
 import {splitForFeishu} from './src/feishu-bot.mjs'
 
@@ -75,7 +75,7 @@ test('盯梢事件：卡住、提问晾着、掉线/恢复、目标停滞，首�
 })
 
 test('进度镜像：只留任务进度，丢模型正文、装饰行与启动横幅',()=>{
- assert.equal(compactProgress('\n● 助理\n  一长段模型正文',{ai:true}),'')
+ assert.equal(compactProgress('\n● 加菲猫\n  一长段模型正文',{ai:true}),'')
  assert.equal(compactProgress('  └ 任务完成\n❯ 用户自己那行\n│ ──\n· 工具：编辑 a.mjs\n  └ 飞书助理已上线\n\n'),
   '任务完成\n工具：编辑 a.mjs')
  assert.equal(compactProgress('  └ 实时反馈面板已就绪：/panel'),'')
@@ -96,17 +96,19 @@ test('简报与复盘：只写真实状态，不编造成果',()=>{
 })
 
 function harness(overrides={}){
- const pushed=[],replies=[]
+ const pushed=[],replies=[],files=[]
  let clock=T
  let snap={now:T,online:true,job:null,pending:[],goal:null,lastActivityAt:T,lastPostN:0,recent:[]}
  const cfgPatch={...overrides.config}
  const bot={push:async t=>{pushed.push(t);return true},
-  pushSegments:async t=>{const parts=splitForFeishu(t);for(const p of parts)pushed.push(p);return parts.length}}
+  pushSegments:async t=>{const parts=splitForFeishu(t);for(const p of parts)pushed.push(p);return parts.length},
+  pushFile:async(p,o)=>{files.push(p);if(o?.caption)pushed.push(o.caption);return true}}
  const tag=Math.random().toString(36).slice(2)
  const a=createFeishuAssistant({bot,collect:()=>({...snap,now:clock}),
   stateFile:join(tmp,'a'+tag+'.json'),reflectLog:join(tmp,'r'+tag+'.jsonl'),
+  pushDir:join(tmp,'push'+tag),
   now:()=>clock,...cfgPatch})
- return {a,pushed,replies,get clock(){return clock},set clock(v){clock=v},get snap(){return snap},set snap(v){snap=v},
+ return {a,pushed,files,replies,get clock(){return clock},set clock(v){clock=v},get snap(){return snap},set snap(v){snap=v},
   reply:s=>replies.push(s),m:{reply:async s=>replies.push(s)}}
 }
 
@@ -194,21 +196,42 @@ test('内核：助理指令吃掉状态/帮助，普通句子退回对话通道'
  h.a.stop()
 })
 
-test('内核：终端进度节流后分段发，重复与正文都不外发',()=>{
+test('内核：终端进度节流后一条整发，超长打包成 md 而不是碎段刷屏',()=>{
  const h=harness()
  h.a.start()
  assert.equal(h.a.mirror('  └ 正在编译'),true)
  assert.equal(h.a.mirror('  └ 正在编译'),false)
- assert.equal(h.a.mirror('\n● 助理\n  大段正文',{ai:true}),false)
+ assert.equal(h.a.mirror('\n● 加菲猫\n  大段正文',{ai:true}),false)
  h.a.flushMirror()
  assert.equal(h.pushed.length,1)
  assert.match(h.pushed[0],/正在编译/)
+ // 中等长度：还是一条整消息，不许出现 [1/3] 这种编号
  h.a.mirror('· 第一条进度：'+'内容'.repeat(80))
  h.a.flushMirror()
- assert.ok(h.pushed.length>1,'长进度必须拆成多条短消息')
+ assert.equal(h.pushed.length,2)
+ assert.doesNotMatch(h.pushed[1],/\[\d+\/\d+\]/)
+ // 超长：落成 .md 推文件，聊天里只留一句「打包好了」
+ h.a.mirror('· 超长正文：'+'字'.repeat(1200))
+ h.a.flushMirror()
+ assert.equal(h.files.length,1,'超过 900 字必须打包成文件')
+ assert.match(h.files[0],/\.md$/)
+ const md=readFileSync(h.files[0],'utf8')
+ assert.match(md,/超长正文/)
+ assert.match(md,/字数：12\d\d/)
+ assert.equal(h.pushed.length,3)
  h.a.setMirror(false)
  assert.equal(h.a.mirror('  └ 又一条状态'),false)
  h.a.stop()
+})
+
+test('推送清洗：错误只留一句人话，启动横幅不进手机',()=>{
+ assert.equal(compactProgress('Weekend\n醒了。活儿说清楚，我躺着办。喵。\n飞书：长连接已连上，手机可以直接说话了'),'')
+ assert.match(compactProgress('  └ 正在跑 workflow.mjs'),/workflow/)
+ const t=tidyPush('⚠️ 出岔子：模型服务 HTTP 403: {"error":{"message":"用户额度不足，请充值"}}')
+ assert.match(t,/用户额度不足/)
+ assert.doesNotMatch(t,/\{"error"/)
+ assert.match(t,/额度|权限/)
+ assert.equal(tidyPush('[2/7] 我想读一封真正写给我们的信'),'我想读一封真正写给我们的信')
 })
 
 test('内核：每小时上限触顶时，任务收工仍汇报、普通盯梢被挡',()=>{

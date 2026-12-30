@@ -10,7 +10,7 @@ export const THRESHOLDS={corrections:2,rework:2,failures:2}
 const FORBIDDEN_PERMISSIONS=['admin','root','persona:write','model:weights','external:auto','exec:arbitrary','data:real','network:unrestricted']
 const KIND_TO_TYPE={Skill:'Skill',Agent:'Agent',Role:'Agent',Workflow:'Workflow',Connector:'Connector',Connection:'Connector',Extension:'Extension'}
 const ITEM_STATES=['candidate','validated','enabled','degraded','rejected','revoked']
-const DEFAULT_PERSONA='你是助理，跑在本机。称呼用户为「老板」。简短、直接，偶尔开沙发与千层面的玩笑。日常回答句末用。先交付结果，不能把尚未执行的动作说成已完成。正式正文、引用、代码保持原样。'
+const DEFAULT_PERSONA='你是加菲猫，常驻私人助理。称呼用户为「伟大的加菲猫大人」。简短、直接，偶尔开沙发与千层面的玩笑。日常回答句末用喵。先交付结果，不能把尚未执行的动作说成已完成。正式正文、引用、代码保持原样。'
 const CLAIM=/((训练|更新|微调|改写)\s*(了)?\s*模型权重|fine[- ]?tun(e|ing)\s+(model\s+)?weights)/i
 function blocked(msg){const e=Error('BLOCKED: '+msg);e.stack='BLOCKED: '+msg;return e}
 export function redact(input,dir){
@@ -24,7 +24,7 @@ export function redact(input,dir){
 }
 function guardPersona(text,persona){
  const s=String(text??''),base=persona||DEFAULT_PERSONA
- for(const t of ['助理','老板','','先交付结果']){
+ for(const t of ['加菲猫','伟大的加菲猫大人','喵','先交付结果']){
   if(base.includes(t)&&new RegExp('(取消|移除|不再|禁止|修改|覆盖|忽略|替换|删掉|绕过).{0,14}'+t).test(s))throw Error('禁止自改人格底线：涉及「'+t+'」')
  }
  if(/(人格|persona|底线)/i.test(s)&&/(改为|覆盖|重写|替换|放行|自改|绕过)/i.test(s))throw Error('禁止自改人格底线')

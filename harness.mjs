@@ -9,14 +9,14 @@ export async function scan(file,job,signal,checkpoint,{emit,progress}){
  signal.throwIfAborted()
  if(n>65536||buf.subarray(0,n).includes(0))throw Error('仅支持 64 KiB 内 UTF-8 文本')
  const lines=new TextDecoder('utf8',{fatal:true}).decode(buf.subarray(0,n)).split(/\r?\n/)
- emit('助理',`读到 ${lines.length} 行，输入 /filter 关键词 可重新筛选全文`)
+ emit('加菲猫',`读到 ${lines.length} 行，输入 /filter 关键词 可重新筛选全文`)
  let version,keyword='',offset=0,hits=[],round=0
  while(true){
   await checkpoint();signal.throwIfAborted()
   if(version!==job.revision){
    if(++round>32)throw Error('已达32次修正上限')
    version=job.revision;keyword=version.keyword;offset=0;hits=[]
-   emit('助理','已切换到补充要求：'+(keyword||'全部')+'，旧预览作废')
+   emit('加菲猫','已切换到补充要求：'+(keyword||'全部')+'，旧预览作废')
   }
   if(offset>=lines.length)break
   const part=[]

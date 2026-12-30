@@ -243,7 +243,7 @@ export function serializeToml(obj){
 // ── TOML 总配置：general / preferences / models / permissions / aliases ──
 export function defaultConfig(){return clone({
  general:{name:'Weekend',version:1,locale:'zh-CN',color:'auto'},
- preferences:{callMe:'老板',style:'concise',confirmBeforeWrite:true},
+ preferences:{callMe:'伟大的加菲猫大人',style:'concise',confirmBeforeWrite:true},
  models:{default:'',temperature:0,timeoutMs:120000},
  permissions:{read:'ask',write:'ask',command:'ask',network:'deny'},
  aliases:{help:'/help',resume:'/resume'}

@@ -24,12 +24,12 @@ test('配置：兼容 {"feishu_bot":{...}} 与裸对象，缺文件默认关闭'
 })
 
 test('配置：真实形状的配置块可读到 app_id，且 alert 可写回',()=>{
-  const realFile=file('real.json')
-  writeFileSync(realFile,JSON.stringify({feishu_bot:{enabled:true,app_id:'cli_real_like',app_secret:'s',open_id:'',alert:true}}))
-  const c=readFeishuConfig(realFile)
-  assert.equal(c.enabled,true)
-  assert.equal(c.app_id,'cli_real_like')
-  assert.equal(c.alert,true)
+ const realFile=file('real.json')
+ writeFileSync(realFile,JSON.stringify({feishu_bot:{enabled:true,app_id:'cli_real_like',app_secret:'s',open_id:'',alert:true}}))
+ const c=readFeishuConfig(realFile)
+ assert.equal(c.enabled,true)
+ assert.equal(c.app_id,'cli_real_like')
+ assert.equal(c.alert,true)
  writeFileSync(file('rw.json'),JSON.stringify({feishu_bot:{enabled:true,app_id:'cli_a',app_secret:'s',open_id:'',alert:true}}))
  writeFeishuConfig({alert:false},file('rw.json'))
  const raw=JSON.parse(readFileSync(file('rw.json'),'utf8'))
@@ -168,7 +168,7 @@ test('分段：长内容按行拆成多条短消息，超出上限明确省略',
 })
 
 test('完整回传：长回答逐字切段，拼回来一字不差，不省略不编号',()=>{
- const body='● 助理答：\n'+Array.from({length:160},(_,i)=>`第 ${i+1} 段：${'千层面'.repeat(30)}`).join('\n')
+ const body='● 加菲猫答：\n'+Array.from({length:160},(_,i)=>`第 ${i+1} 段：${'千层面'.repeat(30)}`).join('\n')
  const parts=splitExact(body,1800)
  assert.ok(parts.length>=8,'长回答必须拆成多条发，不能被 3000 字截断')
  assert.equal(parts.join(''),body,'逐字还原')

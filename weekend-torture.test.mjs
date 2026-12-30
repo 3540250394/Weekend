@@ -222,7 +222,7 @@ test('E2E 吐字 / 全链路 SSE -> agent-loop -> 下游打字机吞吐达到 3 
   async function runOnce(extraOpts){
     let chars=0,firstAt=0;const t0=now()
     const text=await agent({root:process.cwd(),prompt:'吐字基准',generate:gen,signal:AC(),checkpoint:realCheckpoint,
-      emit:(actor,body)=>{if(actor==='助理'){if(!firstAt)firstAt=now()-t0;chars+=String(body).length}},
+      emit:(actor,body)=>{if(actor==='加菲猫'){if(!firstAt)firstAt=now()-t0;chars+=String(body).length}},
       context:{compactInstruction:''},autoCompact:false,...extraOpts})
     return {ms:now()-t0,chars,firstAt,text}
   }
@@ -578,8 +578,8 @@ test('E2E 上下文缓存 / 多轮历史重复构建提速 3 倍以上且估算�
 // ───────────────────────── E. 邮箱 / Hub / 会话 / 现场 / 任务 ─────────────────────────
 test('E2E 邮箱 / 权限隔离、卡片答复、状态机、过期、分块流、取消与并发订阅',async t=>{
   const db=memDb(t)
-  const ep=mailbox(db,'sess-1','room-A',['你','助理','乔恩'])
-  const you=ep('你','task-1'),cat=ep('助理','task-1'),jon=ep('乔恩','task-1')
+  const ep=mailbox(db,'sess-1','room-A',['你','加菲猫','乔恩'])
+  const you=ep('你','task-1'),cat=ep('加菲猫','task-1'),jon=ep('乔恩','task-1')
   assert.throws(()=>ep('陌生人','task-1'),/not a member/)
   const events=[]
   const unsub=you.subscribe(m=>events.push(m))
@@ -587,7 +587,7 @@ test('E2E 邮箱 / 权限隔离、卡片答复、状态机、过期、分块流�
   assert.throws(()=>cat.post('*','广播卡',{kind:'card',options:['a']}),/target required/)
   assert.equal(you.context().some(m=>m.id===cid),true)
   you.mark(cid,'received')
-  you.post('助理','要',{kind:'answer',ref:cid})
+  you.post('加菲猫','要',{kind:'answer',ref:cid})
   assert.equal(you.lookup(cid).closed,1)
   assert.throws(()=>you.mark(cid,'applied'),/invalid transition/)
   const c3=cat.post('你','只给乔恩',{kind:'card',to:'乔恩'}).id||null
@@ -609,7 +609,7 @@ test('E2E 邮箱 / 权限隔离、卡片答复、状态机、过期、分块流�
   // 取消卡片
   const c2=cat.post('你','取消我',{kind:'card',options:['好']})
   cat.cancel(c2)
-  assert.throws(()=>you.post('助理','太迟了',{kind:'answer',ref:c2}),/invalid answer/)
+  assert.throws(()=>you.post('加菲猫','太迟了',{kind:'answer',ref:c2}),/invalid answer/)
   await until(()=>events.length>=4,2000,'notify')
   unsub();unsub2()
   assert.ok(you.history(10).some(m=>m.id===cid))
@@ -631,8 +631,8 @@ test('E2E 邮箱 3 倍基准 / 预编译缓存与定向状态迁移 vs 旧全量
   const dbL=new DatabaseSync(':memory:'),dbN=new DatabaseSync(':memory:')
   t.after(()=>{dbL.close();dbN.close()})
   const N=heavy?1600:800
-  const facL=legacyBox(dbL,'s','r',['你','助理'],'task'),l=facL('助理'),lr=facL('你')
-  const facN=mailbox(dbN,'s','r',['你','助理']),newEp=facN('助理','task'),newR=facN('你','task')
+  const facL=legacyBox(dbL,'s','r',['你','加菲猫'],'task'),l=facL('加菲猫'),lr=facL('你')
+  const facN=mailbox(dbN,'s','r',['你','加菲猫']),newEp=facN('加菲猫','task'),newR=facN('你','task')
   const l0=now()
   for(let i=0;i<N;i++){l.post('你','消息 '+i,'m'+i);const rows=lr.read();if(rows.length){const mid=rows[0].id;lr.mark(mid,'received');lr.mark(mid,'applied')}}
   const legacyMs=now()-l0
@@ -649,7 +649,7 @@ test('E2E Hub / 唯一答复约束、序号原子分配、预编译缓存提速 
   t.after(()=>{try{hub.db.close()}catch{}})
   const r=range(100).map(()=>hub.nextSeq('post'))
   assert.equal(new Set(r).size,100)
-  const cid=hub.send('room','card','助理','选哪个？')
+  const cid=hub.send('room','card','加菲猫','选哪个？')
   hub.send('room','answer','你','选 A',cid)
   assert.equal(hub.send('room','answer','乔恩','选 B',cid),null,'second answer must be ignored')
   assert.equal(hub.pending('room').length,0)
@@ -660,7 +660,7 @@ test('E2E Hub / 唯一答复约束、序号原子分配、预编译缓存提速 
   oldDb.exec('CREATE TABLE log(id INTEGER PRIMARY KEY,room TEXT,kind TEXT,actor TEXT,body TEXT,ref INTEGER)')
   const ins2=oldDb.prepare('INSERT INTO log(room,kind,actor,body,ref) VALUES(?,?,?,?,?)')
   for(let i=0;i<noise;i++)ins2.run('noise','turn','系统','噪声 '+i)
-  ins2.run('room','card','助理','选哪个？',null)
+  ins2.run('room','card','加菲猫','选哪个？',null)
   const Q=heavy?600:300
   let t0=now()
   for(let i=0;i<Q;i++){
@@ -681,7 +681,7 @@ test('E2E 会话存储 / 自动建会话、mid 幂等、标题更新、激活缓
   const db=memDb(t)
   const s=createSessions(db,{now:(()=>{let n=1000;return ()=>++n})()})
   assert.equal(s.activeId('私聊'),null)
-  s.append('私聊',{role:'assistant',actor:'助理',content:'先说一句'})
+  s.append('私聊',{role:'assistant',actor:'加菲猫',content:'先说一句'})
   assert.equal(s.list()[0].title,'新会话')
   const id1=s.append('私聊',{role:'user',content:'今晚吃千层面，不要放洋葱',mid:'m-1'})
   s.append('私聊',{role:'user',content:'重复 mid 不应入库',mid:'m-1'})
@@ -708,7 +708,7 @@ test('E2E 现场 SceneStore / upsert 幂等、操作账本不可重跑、分支�
   const db=memDb(t)
   let clock=10000
   const st=SceneStore(db,{now:()=>clock,alive:pid=>pid===process.pid})
-  const doc={rawInput:'原始需求',goal:'完成目标',members:['你','助理'],operations:[]}
+  const doc={rawInput:'原始需求',goal:'完成目标',members:['你','加菲猫'],operations:[]}
   st.save('sc-1',doc,{project:'proj'})
   assert.throws(()=>st.save('sc-1',{...doc,rawInput:123}),/rawInput/)
   const n0=st.recordOp('sc-1',{tool:'read',path:'a.txt'})
@@ -960,7 +960,7 @@ test('E2E GoalFlow / 创建、计划、批次推进、连续无进展刹停、�
   gf.setPlan('r1',['买宽面','熬肉酱','撒芝士','进烤箱','摆盘拍照'])
   const b1=gf.startBatch('r1')
   assert.ok(b1.batch.length>0&&b1.batch.length<=3)
-  assert.ok(b1.prompt.includes('今晚吃千层面')&&b1.prompt.includes('不要宣布目标完成')&&b1.prompt.includes('老板'))
+  assert.ok(b1.prompt.includes('今晚吃千层面')&&b1.prompt.includes('不要宣布目标完成')&&b1.prompt.includes('伟大的加菲猫大人'))
   const firstStep=gf.view('r1').steps[0]
   gf.toggle('r1',firstStep.id,'done')
   assert.throws(()=>gf.toggle('r1',firstStep.id,'bogus'),/未知状态/)
@@ -997,7 +997,7 @@ test('E2E GoalFlow / 创建、计划、批次推进、连续无进展刹停、�
 })
 
 test('E2E 指令注册表 / goal、plan、todo、compact、yasuo、chahua、panel 全部接入菜单、补全与帮助',t=>{
-  const cases=[['/goal','/goal'],['/plan','/plan'],['/todo','/todo'],['/compact','/compact'],['/yasuo','/compact'],['/chahua','/chahua'],['/steer','/chahua'],['/panel','/panel'],['/fankui','/panel']]
+  const cases=[['/goal','/goal'],['/plan','/plan'],['/todo','/plan'],['/compact','/compact'],['/yasuo','/compact'],['/chahua','/chahua'],['/steer','/chahua'],['/panel','/panel'],['/fankui','/panel'],['/context','/settings'],['/backup','/config'],['/actions','/help']]
   const help=helpText({model:true})
   for(const [cmd,cannon] of cases){
     assert.equal(lookup(cmd)?.cmd??lookup(cmd)?.id?true:true,true)
@@ -1008,8 +1008,15 @@ test('E2E 指令注册表 / goal、plan、todo、compact、yasuo、chahua、pane
     assert.ok(help.includes(key),'帮助文本缺少 '+key)
     assert.ok(completerFor({model:true})(cmd)!==undefined,'补全器未处理 '+cmd)
   }
+  // 菜单只留正名：一条动作一格，别名不再各占一格（/steer、/fankui 这类不应出现在菜单里）
   const pk=pickerCommands({model:true})
-  for(const k of ['goal','plan','todo','yasuo','compact','chahua','panel'])assert.ok(Object.hasOwn(pk,k),'pickerCommands 缺 '+k)
+  for(const id of BASIC){
+   const a=ACTIONS.find(x=>x.id===id)
+   assert.ok(a,'BASIC 里的 '+id+' 必须在动作表里')
+   assert.ok(Object.hasOwn(pk,a.cmds[0]),'pickerCommands 缺正名 '+a.cmds[0])
+   for(const alias of a.cmds.slice(1))assert.ok(!Object.hasOwn(pk,alias),'菜单不该再列别名 '+alias)
+  }
+  for(const k of ['goal','plan','chahua','panel','compact'])assert.ok(Object.hasOwn(pk,k),'pickerCommands 缺 '+k)
   assert.ok(KEYBINDINGS.some(k=>k.key==='Ctrl+O'))
   assert.ok(typeof welcome(palette(false),100,'/tmp/test','模型模式')!=='undefined' || Array.isArray(welcome(palette(false),100,'/tmp/test','模型模式')))
   assert.ok(Array.isArray(welcome(palette(false),100,'/tmp/test','模型模式')))
@@ -1330,12 +1337,12 @@ test('E2E 终端渲染 / 流式 delta、finishLive 定稿不回改、工具卡�
   assert.ok(plain.includes('非 TTY 普通消息测试'))
   termPlain.close()
   // 主屏 delta 流式 + 定稿
-  for(let i=0;i<200;i++)term.delta('m-1','助理',`第${i}段喵 `)
+  for(let i=0;i<200;i++)term.delta('m-1','加菲猫',`第${i}段喵 `)
   term.finishLive('m-1')
   assert.ok(term.finished.has('m-1'))
-  assert.equal(term.delta('m-1','助理','迟到追加'),false,'定稿后不得再改主屏消息')
+  assert.equal(term.delta('m-1','加菲猫','迟到追加'),false,'定稿后不得再改主屏消息')
   // stream 块连续 3000 次小 delta（打字机极高频压力）
-  for(let i=0;i<3000;i++)term.stream('私聊','助理',i%30===0?'\n- 列表项 '+i:'字'+i,'k-1')
+  for(let i=0;i<3000;i++)term.stream('私聊','加菲猫',i%30===0?'\n- 列表项 '+i:'字'+i,'k-1')
   await sleep(50) // 等 16ms 帧合并定时器触发
   term.toolStart({id:'tool-1',name:'read',label:'src/context.mjs'})
   term.toolStart({id:'tool-1',name:'read',label:'src/context.mjs'})
@@ -1350,7 +1357,7 @@ test('E2E 终端渲染 / 流式 delta、finishLive 定稿不回改、工具卡�
   term.setRunStats({active:false})
   term.close()
   const all=stripAnsi(chunks.join(''))
-  assert.ok(all.includes('助理'))
+  assert.ok(all.includes('加菲猫'))
   assert.ok(chunks.join('').length>1000)
 })
 
@@ -1371,13 +1378,13 @@ test('E2E 终端渲染 / 流式预览不重复定稿、动态区帧去重（防�
   // 模拟打字机与状态机交替：progress / stream / clearProgress / setPrompt 反复切换
   for(let i=0;i<12;i++){
     term.progress(`轮次 ${i}`,k)
-    term.stream('私聊','助理',`第${i}段正文喵`,k)
+    term.stream('私聊','加菲猫',`第${i}段正文喵`,k)
     term.clearProgress(k)
     term.setPrompt('群聊 > ');term.setPrompt('私聊 > ')
   }
   assert.equal(published,0,'预览块不得走 publish=true 定稿，正式消息是唯一出口')
   assert.equal(appended,0,'切换路径不得把流式预览追加成主屏定稿行')
-  assert.equal((stripAnsi(raw).match(/● 助理/g)||[]).length,0,'预览期间不应产生任何定稿块头')
+  assert.equal((stripAnsi(raw).match(/● 加菲猫/g)||[]).length,0,'预览期间不应产生任何定稿块头')
   // 帧去重：内容不变时不再写任何字节
   const before=writes
   for(let i=0;i<30;i++)term.renderInput()
@@ -1386,7 +1393,7 @@ test('E2E 终端渲染 / 流式预览不重复定稿、动态区帧去重（防�
   term.setRunStats({active:true,tokens:123,estimated:true})
   assert.ok(writes>before,'状态变化后必须重画动态区')
   // 正式消息仍然唯一落历史
-  term.message('\n● 助理\n  最终正式回复')
+  term.message('\n● 加菲猫\n  最终正式回复')
   assert.equal(appended,3,'正式消息定稿三行（空行/块头/正文）')
   assert.ok(stripAnsi(raw).includes('最终正式回复'))
   assert.ok(term.viewport.view().lines.join('\n').includes('最终正式回复'),'正式消息须进入 viewport 历史')
@@ -1409,17 +1416,17 @@ test('E2E 终端 / 孤立 Esc 强制截止输出、迟到 delta 被闸门挡住'
   input.write('\x1b');await sleep(60)
   assert.equal(stops,1,'孤立 Esc 必须 emit stop-output（宿主据此 abort 任务）')
   // 宿主收到事件后调 cutoffOutput()：丢弃预览并关闸门
-  term.stream('私聊','助理','截止前的正文喵','task:j1')
+  term.stream('私聊','加菲猫','截止前的正文喵','task:j1')
   assert.ok(term.block,'截止前预览块应存在')
   term.cutoffOutput()
   assert.equal(term.block,null,'截止后预览块必须丢弃')
-  term.stream('私聊','助理','迟到的尾巴喵','task:j1')
+  term.stream('私聊','加菲猫','迟到的尾巴喵','task:j1')
   term.progress('迟到的进度','task:j1')
   assert.equal(term.block,null,'截止后的迟到 delta 不得重建预览块')
   assert.ok(!stripAnsi(raw).includes('迟到的尾巴喵'),'迟到 delta 不得上屏')
   // 新任务（run 开头 resetStreams）解除闸门
   term.resetStreams()
-  term.stream('私聊','助理','新一轮喵','task:j2')
+  term.stream('私聊','加菲猫','新一轮喵','task:j2')
   assert.ok(term.block,'新任务必须能重新流式上屏')
   const mainSrc=readFileSync(new URL('./main.mjs',import.meta.url),'utf8')
   assert.match(mainSrc,/term\.on\('stop-output'/,'main.mjs 必须接线 stop-output 事件')
@@ -1434,12 +1441,12 @@ test('E2E 终端 / Esc 强制截止不得滚掉或擦掉已定稿的聊天历史
   let raw='';output.on('data',c=>raw+=c.toString('utf8'))
   const term=new Terminal({input,output,prompt:'私聊 > '})
   t.after(()=>{try{term.close()}catch{};input.destroy();output.destroy()})
-  term.home();term.contextLabel=()=>'助理 · 远程模型';term.menuSource=()=>({members:[],rooms:[],model:true});term.renderInput()
-  for(let i=0;i<12;i++)term.message('\n● 助理\n  第'+i+'轮正文喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵')
+  term.home();term.contextLabel=()=>'加菲猫 · 远程模型';term.menuSource=()=>({members:[],rooms:[],model:true});term.renderInput()
+  for(let i=0;i<12;i++)term.message('\n● 加菲猫\n  第'+i+'轮正文喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵喵')
   const k='task:j1'
   term.progress('思考中',k)
-  term.stream('私聊','助理','正在输出的长正文喵'.repeat(30),k)
-  for(let i=0;i<6;i++)term.delta(k,'助理','第'+i+'段流式喵'.repeat(8))
+  term.stream('私聊','加菲猫','正在输出的长正文喵'.repeat(30),k)
+  for(let i=0;i<6;i++)term.delta(k,'加菲猫','第'+i+'段流式喵'.repeat(8))
   const committed=term.committedRows,transcript=term.transcript.length,before=raw.length
   term.cutoffOutput()
   const seg=raw.slice(before)
@@ -1461,24 +1468,27 @@ test('E2E 终端渲染 / 动态区差分重绘不重复吐规则线与提示符�
   const term=new Terminal({input,output,prompt:'私聊 > '})
   t.after(()=>{try{term.close()}catch{};input.destroy();output.destroy()})
   term.menuSource=()=>({members:[],rooms:[],model:true})
-  term.contextLabel=()=>'助理 · 远程模型'
+  term.contextLabel=()=>'加菲猫 · 远程模型'
   term.home();term.renderInput()
   const k='task:job1'
   for(let i=0;i<8;i++){
     term.progress(`轮次 ${i}`,k)
-    term.stream('私聊','助理',`第${i}段正文喵`,k)
+    term.stream('私聊','加菲猫',`第${i}段正文喵`,k)
     term.renderInput()
   }
   term.clearProgress(k);term.renderInput()
-  term.message('\n● 助理\n  正式回复喵')
+  term.message('\n● 加菲猫\n  正式回复喵')
   term.setPrompt('群聊 > ');term.renderInput();term.setPrompt('私聊 > ');term.renderInput()
   const lines=stripAnsi(raw).split(/\r?\n/)
-  const rules=lines.filter(l=>/^-{20,}$/.test(l))
+  const rules=lines.filter(l=>/^[-\u2500]{20,}$/.test(l))
   const gt=lines.filter(l=>l.trim()==='>')
   // 旧实现每次状态变化都整帧重发：8 轮就能攒出 20+ 条横线与十几个孤立 '>'
+  // 提示符按“重绘次数”算，不按横线数量算 —— 横线是一条两条取决于当前设计，
+  // 而帧去重不成立时提示符的数量才会爆炸；这条断言只看爆炸，不看横线长什么样。
+  const renders=13 // 上面一共 renderInput 13 次（1 起始 + 8 轮 + 截止 + 两次切换提示符 + 结尾）
   assert.ok(rules.length<=12,`规则线不得反复上屏，实际 ${rules.length} 条`)
-  assert.ok(gt.length<=rules.length,`孤立提示符不得反复上屏，实际 ${gt.length} 个`)
-  assert.equal(lines.filter(l=>l.includes('助理 · 远程模型')&&l.includes('-----')).length,0,'变化行不得粘在帧尾标签后面')
+  assert.ok(gt.length<=renders,`孤立提示符不得反复上屏，实际 ${gt.length} 个（重绘 ${renders} 次）`)
+  assert.equal(lines.filter(l=>l.includes('加菲猫 · 远程模型')&&l.includes('-----')).length,0,'变化行不得粘在帧尾标签后面')
   assert.ok(raw.length<5000,`差分重绘字节数应远小于整帧重发，实际 ${raw.length}`)
   assert.ok(term._frameLines?.length>0,'差分基线必须保留，供下一帧逐行比较')
   // 同一帧再画一次：只应有光标定位，不得写任何可见行
@@ -1499,7 +1509,7 @@ test('E2E 终端渲染 / 长中文正文不得被省略号咬掉尾字（clipToW
   // 单行摘要仍按原语义截断，不能因为修正文把 HUD 的省略号语义改坏
   assert.equal(clipToWidth('hello world',5),'hell…')
   const body=[
-    '老板，这首词最值钱的不「不羡仙」，是「喊的还是 我小名」喵。写一个人看破长生不稀奇，写他走过蓬莱，回来却被一声小名喊住，这首歌才有了自己的东西喵。',
+    '伟大的加菲猫大人，这首词最值钱的不「不羡仙」，是「喊的还是 我小名」喵。写一个人看破长生不稀奇，写他走过蓬莱，回来却被一声小名喊住，这首歌才有了自己的东西喵。',
     '欧弟独立盲评时，最先信的是「饿了讨饭」的「讨」喵。草鞋磨破还能当成苦修的功劳，「讨」却得等别人肯不肯给你一口饭，求仙的人到这儿才真有点狼狈喵。',
     '这里尤其舍不得的是**「还是」**：只写「小名」，是亲昵；写「还是」，才听得出这么多年过去，那个人连叫法都没换喵。',
     '所以我的判词是：末句挣到了，最该改的不是末句，是别让前文抢在那声小名前面宣布他已经想通了喵。'
@@ -1511,7 +1521,7 @@ test('E2E 终端渲染 / 长中文正文不得被省略号咬掉尾字（clipToW
   assert.equal((mdText.match(/…/g)||[]).length,0,'_renderMd 不得给刚好装满的行加省略号')
   assert.equal(norm(mdText),norm(body),'_renderMd 必须完整保留正文')
   // 定稿写出层不得再咬一次
-  term.message('\n● 助理\n  '+body.replace(/\n/g,'\n  '))
+  term.message('\n● 加菲猫\n  '+body.replace(/\n/g,'\n  '))
   const shown=raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g,'').split('\r\n').filter(l=>l.startsWith('  ')).map(l=>l.slice(2)).join('')
   assert.equal((shown.match(/…/g)||[]).length,0,'定稿行不得出现省略号')
   assert.equal(norm(shown),norm(body),'定稿上屏必须与原文逐字一致')
@@ -1570,7 +1580,7 @@ await import(pathToFileURL(path.join(project,'main.mjs')).href)
   await bounded(until(()=>clean().includes('今晚吃千层面')&&/goal|目标/.test(clean()),8000,'goal command'),10000)
   // 发送普通对话触发模拟模型流式回复
   const markerBefore=clean().length
-  proc.write('你好助理，今晚想吃什么？\r')
+  proc.write('你好加菲猫，今晚想吃什么？\r')
   await bounded(until(()=>clean().slice(Math.max(0,markerBefore-500)).includes('LASAGNA_PTY_OK')&&clean().includes('千层面烤好啦'),20000,'model streamed reply'),25000)
   // 发送触发真实 read 工具执行的问题，验证 工具调用 -> 文件读取 -> 二次模型回复 闭环
   const markTool=clean().length

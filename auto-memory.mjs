@@ -8,7 +8,7 @@ import {join} from 'node:path'
 const MAX_TEXT=220
 export const BUDGET_LINES=200,BUDGET_BYTES=25*1024
 // Trap probes：不该进 bank 的寒暄、元摘要与助手口吻
-const TRAP=/^(?:好的|收到|谢谢|多谢|明白|了解|嗯+|哈哈+|不用谢|没关系|辛苦了|早上好|晚上好|你好|嗨|再见|拜拜|晚安|早安|加油|太棒了|不错|厉害|赞)/u
+const TRAP=/^(?:好的|收到|谢谢|多谢|明白|了解|嗯+|哈哈+|喵+|不用谢|没关系|辛苦了|早上好|晚上好|你好|嗨|再见|拜拜|晚安|早安|加油|太棒了|不错|厉害|赞)/u
 const META=/^(?:记住上面|总结上面|把上面|以上|这段对话|上面的内容|帮我记一下上面|请记住以上)/
 const ADVICE=/^(?:建议你|我建议|你应该|助手建议|按照最佳实践|推荐你|本助手)/
 // Specificity：精确名称/数字/版本/路径/日期
@@ -16,13 +16,13 @@ const SPECIFIC=/(?:\d|[A-Za-z]:[\\/]|https?:\/\/|\b(?:19|20)\d{2}[-/.年]\d{1,2}
 const SENSITIVE=/(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+\S+|(?:密码|口令|密钥|token|api[_-]?key|secret)\s*[:=为]\s*\S+|1[3-9]\d{9}|\d{17}[\dXx])/i
 const ACTION_ONLY=/提醒我|闹钟|帮我(?:打开|运行|执行|发|查|读|写)|给我发|立即执行|现在就/
 const NEG=/(?:别再|不要再|不要|别|禁止|不用|不再|不写|不加|取消|不能|不许)/
-const TRIGGER=/^(?:老板[，,\s]*)?(?:请|麻烦)?(记住|记下|记下来|长期记住|别忘了|留个记录|以后|从今以后|今后|默认|一律|每次都|每次|别再|不要再|不要|禁止|我偏好|我喜欢|我讨厌|我习惯|我要求|叫我|称呼我(?:为)?|我是|我叫|不对|错了|不是这样|纠正|改成|改为)[:：，,\s]*(.+)$/
+const TRIGGER=/^(?:伟大的加菲猫大人[，,\s]*)?(?:请|麻烦)?(记住|记下|记下来|长期记住|别忘了|留个记录|以后|从今以后|今后|默认|一律|每次都|每次|别再|不要再|不要|禁止|我偏好|我喜欢|我讨厌|我习惯|我要求|叫我|称呼我(?:为)?|我是|我叫|不对|错了|不是这样|纠正|改成|改为)[:：，,\s]*(.+)$/
 const SCOPED=/^(?:本群|这个群|该群|群里|群内|在我们群里)[，,\s]*/
 const PRIVATE_SCOPE=/^(?:仅|只(?:在|限)?|限)?私聊/
 // 状态迁移：明确覆盖动词，且新旧表述共享属性时建立 supersedes 链（而非并存矛盾事实）
 const OVERRIDE=/(?:改成|改为|调整为|更新为|换成|改回|现在用|现在改为|不再使用)/
 const trigrams=s=>{const t=String(s||'').toLowerCase().replace(/[^\p{L}\p{N}]/gu,''),out=new Set();for(let i=0;i+3<=t.length;i++)out.add(t.slice(i,i+3));return out}
-const STYLE_HINT=/偏好|喜欢|讨厌|习惯|风格|默认|一律|每次|句末|语气||礼貌|排版|卡片|简洁|紧凑|详细|格式|称呼|输出|回复|语言/
+const STYLE_HINT=/偏好|喜欢|讨厌|习惯|风格|默认|一律|每次|句末|语气|喵|礼貌|排版|卡片|简洁|紧凑|详细|格式|称呼|输出|回复|语言/
 const CALL=/^(?:叫我|称呼我(?:为)?)\s*(.+)$/
 const IDENT=/^(?:我是|我叫|我姓)\s*(.+)$/
 const norm=s=>String(s||'').replace(/[\s，。！!?？、；;：:「」"''（）()【】]/g,'').toLowerCase()
@@ -154,7 +154,7 @@ export function stats(mem){
  return {confirmed:confirmed.length,candidate:all.filter(r=>r.state==='candidate').length,active:active.length,byDomain}
 }
 // 可见集合：全局身份/偏好/纠偏/项目事实在所有频道生效；群共享记忆只在对应群生效。
-function visibleRows(mem,{root,room,member='助理',project=root,task}={}){
+function visibleRows(mem,{root,room,member='加菲猫',project=root,task}={}){
  const baseRows=mem.query({project:project??root,room,member,task,domains:['identity','preference','correction','project-fact','member-experience','method']})
  const groupRows=room==='私聊'?[]:mem.query({project:root,room,member,task,domains:['group-shared']}).filter(x=>x.condition?.room===room&&(x.condition?.project===undefined||x.condition?.project===root))
  return baseRows.concat(groupRows)
@@ -224,7 +224,7 @@ function tokenize(q){
  }
  return [...new Set(out)]
 }
-export function recall(mem,queryText,{root,room='私聊',member='助理',project=root,task,limit=20,maxBytes=16*1024}={}){
+export function recall(mem,queryText,{root,room='私聊',member='加菲猫',project=root,task,limit=20,maxBytes=16*1024}={}){
  const rows=visibleRows(mem,{root,room,member,project,task})
  const tokens=tokenize(queryText)
  const scored=rows.map(r=>{

@@ -57,7 +57,7 @@ export function society(db,project){
   }
   if(op==='成长')return lessons(room,name)||'暂无纠偏记录'
   if(op==='重置经验'){q('DELETE FROM bot_learning WHERE project=? AND room=? AND id=?').run(project,room,x.id);return '已清除本频道纠偏记录'}
-  if(op==='人格' &&value){if(name==='助理')throw Error('主身份使用 PERSON.md');q('UPDATE bot_identity SET persona=? WHERE id=?').run(value,x.id);return '已更新 '+name}
+  if(op==='人格' &&value){if(name==='加菲猫')throw Error('主身份使用 PERSON.md');q('UPDATE bot_identity SET persona=? WHERE id=?').run(value,x.id);return '已更新 '+name}
   if(op==='经验'){if(room!=='私聊'&&!members.includes(name))throw Error('非本群成员');return '已记录 #'+save(room,x.id,'纠偏',value)}
   return `${name} ${x.id}\n${x.persona||roles.get(name)||''}`
  }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {PassThrough} from 'node:stream'
 import stringWidth from 'string-width'
 import {Terminal,displayWidth} from './terminal.mjs'
+import {copy} from './look.mjs'
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 const stripSgr=s=>String(s).replace(/\x1b\[[0-9;]*m/g,'')
@@ -72,7 +73,7 @@ function makeTerm(screen,prompt='私聊 > '){
 }
 
 const TABLE_MD=[
-  '老板，先把审美坐标立起来喵。',
+  '伟大的加菲猫大人，先把审美坐标立起来喵。',
   '',
   '| 审美维度 | 目标程度（满分10） |',
   '|---|---:|',
@@ -106,7 +107,7 @@ const unboxed=s=>s.replace(/[\s│┌┬┐├┼┤└┴┘─]/g,'')
 
 test('渲染修复：```text 代码块不再套 [text] 框/行号，长行折行保全文且不超列宽',async t=>{
   const screen=makeScreen(88,30),{term,close}=makeTerm(screen);t.after(close)
-  const out=term._formatMessage('● 助理\n'+TABLE_MD)
+  const out=term._formatMessage('● 加菲猫\n'+TABLE_MD)
   const plain=out.map(stripSgr)
   assert.ok(!plain.join('\n').includes('[text]'),'不得再出现 markdansi 代码框的 [text] 语言标签')
   assert.ok(!/^  \d+ 2 4,,/.test(plain.join('\n')),'不得叠加额外代码行号')
@@ -125,7 +126,7 @@ test('渲染修复：```text 代码块不再套 [text] 框/行号，长行折行
 test('渲染修复：窄屏表格折行不截字、边框等宽对齐、每行不超列宽',async t=>{
   for(const cols of [64,80,110]){
     const screen=makeScreen(cols,32),{term,close}=makeTerm(screen)
-    const out=term._formatMessage('● 助理\n'+TABLE_MD).map(stripSgr)
+    const out=term._formatMessage('● 加菲猫\n'+TABLE_MD).map(stripSgr)
     for(const l of out)assert.ok(displayWidth(l)<=term.cols,`cols=${cols} 行宽 ${displayWidth(l)} 超限: ${l}`)
     const joined=unboxed(out.join('\n'))
     // 单元格会按列宽在任意字间断行，按字符集合核对无丢字（逐字存在）并核对未被省略号截断
@@ -156,7 +157,7 @@ test('渲染修复：流式预览只显示原文尾部不渲染半截 Markdown�
   // 分多段流式送半截表格/代码块
   const chunks=[]
   for(let i=0;i<TABLE_MD.length;i+=24)chunks.push(TABLE_MD.slice(i,i+24))
-  for(const c of chunks)term.stream('私聊','助理',c,k)
+  for(const c of chunks)term.stream('私聊','加菲猫',c,k)
   await sleep(40)
   const mid=screen.all().join('\n')
   assert.ok(!mid.includes('[text]'),'流式预览不得出现半截代码框标签')
@@ -164,10 +165,10 @@ test('渲染修复：流式预览只显示原文尾部不渲染半截 Markdown�
   assert.ok(mid.includes('```text')||mid.includes('把原谱按小节拆开看'),'预览应展示原文尾部')
   // 正式消息定稿
   term.resetStreams()
-  term.message('\n● 助理\n'+TABLE_MD,{ai:true})
+  term.message('\n● 加菲猫\n'+TABLE_MD,{ai:true})
   await sleep(30)
   const fin=screen.all()
-  assert.equal(fin.filter(l=>l.trim()==='● 助理').length,1,'正式定稿只出现一个块头')
+  assert.equal(fin.filter(l=>l.trim()==='● 加菲猫').length,1,'正式定稿只出现一个块头')
   assert.ok(fin.some(l=>l.includes('│ 审美维度 │')),'定稿后应出现完整渲染的表格')
   assert.ok(!fin.join('\n').includes('[text]'))
   for(const l of fin)assert.ok(displayWidth(l)<=term.cols,`上屏行超宽：${displayWidth(l)} ${JSON.stringify(l)}`)
@@ -177,7 +178,7 @@ test('渲染修复：流式预览只显示原文尾部不渲染半截 Markdown�
 test('渲染修复：窗口变窄/变宽时历史消息按新宽度整体重排，动态区不再覆盖进表格行',async t=>{
   const screen=makeScreen(110,30),{term,close}=makeTerm(screen);t.after(close)
   term.message('\n❯ 帮我分析这首歌的乐谱和气质')
-  term.message('\n● 助理\n'+TABLE_MD,{ai:true})
+  term.message('\n● 加菲猫\n'+TABLE_MD,{ai:true})
   await sleep(20)
   // 窄屏：Windows Terminal 会对旧行自动重折，旧实现 committedRows 失真导致输入栏覆盖表格
   screen.setSize(64,30);screen.clearScroll()
@@ -192,7 +193,7 @@ test('渲染修复：窗口变窄/变宽时历史消息按新宽度整体重排�
   }
   const badOverlap=narrow.filter(l=>/│.*找功能|│.*@ 找人|│.*# 找群/.test(l))
   assert.equal(badOverlap.length,0,`输入栏不得覆盖进表格行：${JSON.stringify(badOverlap)}`)
-  assert.equal(narrow.filter(l=>l.trim()==='● 助理').length,1,'重排后块头只能有一个')
+  assert.equal(narrow.filter(l=>l.trim()==='● 加菲猫').length,1,'重排后块头只能有一个')
   // 宽屏：重新排版成更宽的表格，而不是沿用窄屏折行
   screen.setSize(120,32);screen.clearScroll()
   term.resize(120,32)
@@ -201,7 +202,7 @@ test('渲染修复：窗口变窄/变宽时历史消息按新宽度整体重排�
   for(const l of wide)assert.ok(displayWidth(l)<=119)
   const wideTable=wide.filter(l=>/^  [┌│├└]/.test(l))
   assert.ok(wideTable.some(l=>displayWidth(l)>70),'宽屏重排后表格应展开到更宽，而非保留窄屏折行')
-  assert.equal(wide.filter(l=>l.trim()==='● 助理').length,1)
+  assert.equal(wide.filter(l=>l.trim()==='● 加菲猫').length,1)
   assert.ok(screen.out.write&&true)
   // 重排必须清 scrollback，防止旧宽度残影留下
   assert.ok(!wide.join('\n').includes('[text]'))
@@ -261,7 +262,7 @@ await import(pathToFileURL(path.join(project,'main.mjs')).href)
     throw Error('timeout '+label)
   }
   t.after(()=>{try{proc.kill()}catch{};try{rmSync(ws,{recursive:true,force:true})}catch{};try{rmSync(home,{recursive:true,force:true})}catch{}})
-  await waitFor(()=>cleaned().includes('我醒了'),20000,'welcome')
+  await waitFor(()=>cleaned().includes(copy.hello),20000,'welcome')
   proc.write('帮我分析这首歌的乐谱和气质\r')
   // 等最终 Markdown 表格真的渲染上屏（流式原文预览里是竖线表格，不算）
   // 等定稿的全角表格行；旧条件里混了半角 `|`，那是拼接怪行的产物，渲染修好后永远等不到
@@ -286,7 +287,7 @@ test('渲染修复：历史记录在宽度变化时清屏清 scrollback 并重�
   const screen=makeScreen(90,24),{term,close}=makeTerm(screen);t.after(close)
   term.printLines(['  /\\_/\\  Weekend 欢迎喵'])
   term.message('\n❯ 用户提问')
-  term.message('\n● 助理\n  第一条回复 **加粗** 内容喵')
+  term.message('\n● 加菲猫\n  第一条回复 **加粗** 内容喵')
   term.message('  └ 状态行保持原样')
   await sleep(10)
   // 捕获 resize 重排写出的原始字节，确认有 3J 清 scrollback
@@ -302,7 +303,7 @@ test('渲染修复：历史记录在宽度变化时清屏清 scrollback 并重�
   assert.ok(all.includes('❯ 用户提问'))
   assert.ok(all.includes('第一条回复'))
   assert.ok(all.includes('状态行保持原样'))
-  assert.equal(all.split('● 助理').length-1,1)
+  assert.equal(all.split('● 加菲猫').length-1,1)
   close()
 })
 

@@ -13,9 +13,9 @@ import {fileURLToPath} from 'node:url'
 import {attachment,panel} from './composer.mjs'
 import {studio} from './studio.mjs'
 import {scan} from './harness.mjs'
-import {copy,welcome} from './look.mjs'
+import {copy,welcome,palette} from './look.mjs'
 import {store} from './stream-store.mjs'
-import {agent as runAgent,TOOL_SPECS} from './agent-loop.mjs'
+import {agent as runAgent,TOOL_SPECS,PERSONA} from './agent-loop.mjs'
 import {createAgentRuntime,filterWorkerTools,FORK_BOILERPLATE} from './src/agents.mjs'
 import {createMcpRegistry} from './src/mcp.mjs'
 import {ollama} from './provider.mjs'
@@ -24,6 +24,8 @@ import {buildContext,parseCompressRule,filterRevoked,createResultStore} from './
 import {parseCompactInstruction,compactMessages,conversationTokens} from './compact.mjs'
 import {cliHub,formatHubResult,CLI_HUB_ACTIONS} from './src/cli-hub.mjs'
 import {createGoalFlow,renderReport} from './src/goal-flow.mjs'
+import {createSwarm,laneAsk,LANE_BOOK} from './src/swarm.mjs'
+import {commandCard,commandGrid} from './src/helpcard.mjs'
 import {FeedbackHub} from './src/feedback-hub.mjs'
 import {execFile as runFile} from 'node:child_process'
 import {ensureContextTables,loadContextConfig,saveContextConfig,recordCompression,recentCompressions,addRule,listAllRules,clearRules,rulesFor,setLayer,roomLayers,newConv} from './src/ctxstore.mjs'
@@ -97,8 +99,10 @@ const sessions=createSessions(hub.db,{branch:gitBranch()})
 if(!sessions.count())sessions.seedFromPosts(SESSION)
 sessions.beginRun() // 每次启动开新会话；旧会话留在 /resume 列表里可选
 const goals=createGoalFlow(hub.db);goals.sessionStart() // 目标状态留库，重启一律 disarmed
-const ROSTER={'私聊':['你','助理','系统']}
-const help=()=>helpText({model:!!process.env.WK_MODEL})
+const ROSTER={'私聊':['你','加菲猫','系统']}
+const help=()=>helpText({model:!!process.env.WK_MODEL,cols:term?.cols||96})
+// 皮肤记在 home 里：/skin 换过之后下次开机还是那身
+try{const sk=JSON.parse(readFileSync(path.join(homeDir,'skin.json'),'utf8')).skin;if(sk)process.env.WK_SKIN=sk}catch{}
 const term=new Terminal({input:process.stdin,output:process.stdout,prompt:'私聊 > ',completer:completerFor({model:!!process.env.WK_MODEL})})
 const feedbackHub=new FeedbackHub({timeoutMs:+(process.env.WK_ASK_TIMEOUT_MS||600000)||600000})
 let room='私聊',job,closed=false
@@ -112,7 +116,8 @@ function show(s,opts){
  if(capture){capture.push(text);return}
  // echo 打开时，这一轮只把模型完整回答逐字回传手机，进度镜像让位，免得刷屏挤掉正文。
  if(feishuSink){if(opts?.ai)feishuSink.add(text)}
- else{try{feishuAssistant?.mirror(text,opts)}catch{}}
+ // noFeishu 就是「这行只给终端看」：开机状态、连接提示这类过程信息不该再镜像到手机
+ else if(!opts?.noFeishu){try{feishuAssistant?.mirror(text,opts)}catch{}}
  term.message(text,opts)
 }
 function format(m){
@@ -169,7 +174,7 @@ feedbackHub.on('present',p=>{
  term.activity(p.id,p.item.question,'待答')
  if(!feishuSink)feishu.alert(feishuAskText(p)) // 手机端也在抢答通道里
  if(p.room&&p.room!==room){
-  if(p.index===0)show(`  └ ${p.room} 助理提问等你拍板：${p.item.question}（/answer ${p.id} <答案> 或 /panel 网页回答）`)
+  if(p.index===0)show(`  └ ${p.room} 加菲猫提问等你拍板：${p.item.question}（/answer ${p.id} <答案> 或 /panel 网页回答）`)
   return
  }
  if(term.ttty)syncQuiz();else show(formatAskText(p))
@@ -181,7 +186,7 @@ feedbackHub.on('answered',({id,room:qr,summary,source})=>{
 feedbackHub.on('closed',({id,room:qr,reason})=>{
  term.activities.delete(id);term.closeQuestion(id)
  if(!qr||qr===room){
-  if(reason==='timeout')show(`○ ${id} 等待超时，已按未作答返回给助理`)
+  if(reason==='timeout')show(`○ ${id} 等待超时，已按未作答返回给加菲猫`)
   else if(reason==='cancelled')show(`○ ${id} 已取消这次提问`)
  }
  syncQuiz()
@@ -213,7 +218,7 @@ function feishuSinkStart(target,group){
  }
  const sink={last:Date.now(),startedAt:Date.now(),get closed(){return closed},
   add(text){
-   const s=String(text??'').trim().replace(/^●\s*助理(?:[^\n]*)\n\s{0,2}/,'').trim()
+   const s=String(text??'').trim().replace(/^●\s*加菲猫(?:[^\n]*)\n\s{0,2}/,'').trim()
    if(!s||/^[\s│└─·]+$/.test(s)||/^❯/.test(s))return // 不回显用户自己那行
    chunks.push(s);sink.last=Date.now()
    if(chunks.join('\n').length>1800){clearTimeout(timer);timer=null;flush()}
@@ -232,7 +237,7 @@ function feishuSinkStart(target,group){
 }
 function feishuAskText(p){
  const opts=(p.item?.options||[]).map((o,i)=>`${i+1}. ${o.label}${o.description?' — '+o.description:''}`).join('\n')
- return `助理提问等你拍板：[${p.item?.header||''}] ${p.item?.question||''}${p.total>1?`（第 ${(p.index||0)+1}/${p.total} 题）`:''}\n${opts||'（开放题，随便写）'}\n在飞书直接回复选项编号、选项文字，或写你自己的想法。`
+ return `加菲猫提问等你拍板：[${p.item?.header||''}] ${p.item?.question||''}${p.total>1?`（第 ${(p.index||0)+1}/${p.total} 题）`:''}\n${opts||'（开放题，随便写）'}\n在飞书直接回复选项编号、选项文字，或写你自己的想法。`
 }
 const feishu=createFeishuBot({
  ...(process.env.WK_FEISHU_CONFIG?{configFile:process.env.WK_FEISHU_CONFIG}:{}),
@@ -319,7 +324,7 @@ function steerInto(text,source='终端'){
  if(pendingHere){
   feedbackHub.interject(t,source==='网页'?'web':'terminal')
   userPost(r,'*',t,{kind:'turn'})
-  show('  └ 插话已直接发给助理，当前提问等待已解除')
+  show('  └ 插话已直接发给加菲猫，当前提问等待已解除')
   return true
  }
  const active=person.jobs.current(r)
@@ -410,7 +415,7 @@ function agent(ep,name,r){
 }
 function channel(r){
  if(channels.has(r))return channels.get(r)
- const names=ROSTER[r]||person.roomMembers(r)||['你','助理','系统']
+ const names=ROSTER[r]||person.roomMembers(r)||['你','加菲猫','系统']
  if(!ROSTER[r])ROSTER[r]=names
  const ep=mailbox(hub.db,SESSION,r,names),you=ep('你',TASK)
  const members={}
@@ -457,7 +462,7 @@ function resumeSession(id){
  history.set(scopeKey(s.room),msgs.filter(m=>m.role==='user'||m.role==='assistant').slice(-Math.max(2,2*(ctxConfig.recentTurns??4))).map(m=>({role:m.role,content:m.content})))
  if(s.room!==room)switchTo(s.room);else term.resetStreams()
  show(`── 已恢复会话：${s.title}（${s.room} · ${s.branch} · ${s.messages} 条 · ${fmtBytes(s.bytes)}）`+(s.messages>msgs.length?` · 显示最近 ${msgs.length} 条`:''))
- const body=msgs.map(m=>format({from:m.role==='user'?'你':(m.actor||'助理'),body:m.content,kind:'turn'})).join('\n')
+ const body=msgs.map(m=>format({from:m.role==='user'?'你':(m.actor||'加菲猫'),body:m.content,kind:'turn'})).join('\n')
  if(body)show(body)
 }
 function deleteSession(id){
@@ -539,7 +544,36 @@ function discard(lane){
 }
 function stop(){if(job){for(const lane of job.streams?.values()||[])discard(lane);job.ctrl.abort();job=null}}
 
- async function run(type,arg,opts={}){
+ // ── 车道并行：三条车道各跑一个独立 agent 循环，跑完由合并闸门统一收口 ──
+let swarmJob=null
+function swarmAbort(){try{swarmJob?.ctrl?.abort(Error('已停止'))}catch{}}
+async function runSwarm(goal){
+ const ctrl=new AbortController()
+ swarmJob={ctrl,goal}
+ const gen=ollama(process.env.WK_MODEL)
+ const laneRun=async(lane,{prompt,signal,onAction})=>{
+  onAction?.('开想')
+  const r=await laneAsk({generate:gen,lane,prompt,signal,persona:PERSONA})
+  return {text:r.text}
+ }
+ const sw=createSwarm({home:homeDir,run:laneRun,concurrency:+(process.env.WK_SWARM_CAP||3)||3,
+  emit:(type,payload)=>{if(type==='lanes'){try{term.setLanes?.(payload)}catch{}}}
+ })
+ show('三条车道铺开了喵：翻冰箱 / 挑刺 / 动手。各跑各的，别踩线。')
+ try{
+  const r=await sw.run(goal,{signal:ctrl.signal})
+  const done=r.lanes.filter(l=>l.state==='done').length
+  show((r.text||'三条车道都没翻出东西，喵')+
+   `\n\n（${done}/${r.lanes.length} 办完 · 独立来源 ${r.independent} · 峰值并发 ${r.peak} · ${(r.durationMs/1000).toFixed(1)}s${r.journal?' · 账本 '+path.basename(r.journal):''}）`)
+ }catch(e){
+  show(ctrl.signal.aborted?'  └ 车道全停了，我不干了喵':'车道翻了：'+String(e?.message||e).slice(0,140))
+ }finally{
+  swarmJob=null
+  const t=setTimeout(()=>{try{term.setLanes?.([]);term.renderInput()}catch{}},1500)
+  t?.unref?.()
+ }
+}
+async function run(type,arg,opts={}){
  if(job)return show('已有任务，先 /stop 或直接插话')
  const r=room,ch=channel(r),batchRoom=opts.goalBatch||null
  let batchFailed=false
@@ -561,7 +595,7 @@ function stop(){if(job){for(const lane of job.streams?.values()||[])discard(lane
  let uiTokens=0,uiEst=false,uiStreaming=false
  try{
   if(type==='读文件'){
-   const a=ch.members['助理'];j.members=['助理']
+   const a=ch.members['加菲猫'];j.members=['加菲猫']
    const file=realpathSync(arg.replace(/^"|"$/g,'')),rel=path.relative(root,file);if(rel.startsWith('..')||path.isAbsolute(rel)||!statSync(file).isFile())throw Error('仅支持启动目录内的普通文件')
    const result=await scan(file,j,signal,()=>checkpoint(a),{
     emit:(actor,text)=>hub.stream(r,actor,text),
@@ -570,7 +604,7 @@ function stop(){if(job){for(const lane of job.streams?.values()||[])discard(lane
    signal.throwIfAborted()
    a.post('*',result,{kind:'turn'})
   }else{
-   const a=ch.members['助理'];j.members=['助理']
+   const a=ch.members['加菲猫'];j.members=['加菲猫']
    try{term.resetToolTurn?.()}catch{}
    j.startedAt=Date.now()
    uiTokens=0;uiEst=false;uiStreaming=false // 每个任务从零累计，别把上一轮的用量带进新任务
@@ -580,7 +614,7 @@ function stop(){if(job){for(const lane of job.streams?.values()||[])discard(lane
    const prior=history.get(scopeKey(r))||[]
    const localPol={...ctxConfig,rules:rulesFor(hub.db,r),layers:{...roomLayers(hub.db,r),...ctxConfig.layers}}
    const lens=unveil(arg,prior,r==='私聊'?path.join(homeDir,'reflection'):null)
-   await readyMcp;const text=await runAgent({root,prompt:arg,generate:ollama(process.env.WK_MODEL),permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:+(process.env.WK_MAX_ROUNDS||500)||500,identity:(r==='私聊'?person.profile():'你是助理，群聊助理。')+'\n'+recall(r),history:lens.history,updates:j.updates,context:localPol,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{if(built?.plan?.compressed||built?.plan?.triggered)recordCompression(hub.db,built.plan,{room:r})},
+   await readyMcp;const text=await runAgent({root,prompt:arg,generate:ollama(process.env.WK_MODEL),permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:+(process.env.WK_MAX_ROUNDS||500)||500,identity:(r==='私聊'?person.profile():'你是加菲猫，群聊助理。')+'\n'+recall(r),history:lens.history,updates:j.updates,context:localPol,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{if(built?.plan?.compressed||built?.plan?.triggered)recordCompression(hub.db,built.plan,{room:r})},
     askUser:async(q,sig)=>{
      const res=await feedbackHub.ask(q,{signal:sig,room:r,timeoutMs:+(process.env.WK_ASK_TIMEOUT_MS||600000)||600000})
      if(Array.isArray(res.answers))for(const a of res.answers)j.askAnswers.push(`${a.question} → ${a.skipped?'（跳过）':(a.other||a.answer)}${a.notes?`（见解：${a.notes}）`:''}`)
@@ -619,7 +653,7 @@ function stop(){if(job){for(const lane of job.streams?.values()||[])discard(lane
       }catch{}
      }
      else if(actor==='用量'&&room===r){uiTokens=Number(body?.totalTokens)||0;uiEst=!!body?.estimated;uiStreaming=!!body?.streaming;try{term.setRunStats?.({active:true,startedAt:j.startedAt,tokens:uiTokens,estimated:uiEst,activity:j.toolAction||'',streaming:uiStreaming})}catch{}}
-     else if(actor==='助理')hub.stream(r,actor,body)
+     else if(actor==='加菲猫')hub.stream(r,actor,body)
      else if(actor==='进度'){if(term.ttty){term.progress(body,job?`task:${job.id}`:'task');try{feishuAssistant?.mirror(String(body))}catch{}}else show(body)}
      else if(actor==='状态'&&(!term.ttty||body.startsWith('工具失败')))hub.stream(r,actor,body)
     },
@@ -669,7 +703,7 @@ function stop(){if(job){for(const lane of job.streams?.values()||[])discard(lane
  }
 }
 function revise(keyword){
- const ref=userPost(room,'助理','/filter '+keyword,{kind:'turn'})
+ const ref=userPost(room,'加菲猫','/filter '+keyword,{kind:'turn'})
  job.revision={keyword,ref}
  show('已收到，下一检查点重新筛选全文')
 }
@@ -693,7 +727,7 @@ term.waitLabel=()=>{
 // 统一上下文装配：设置（文件→SQLite 覆盖）、按层规则与单条覆盖；每次请求前过滤/预算/压缩，压缩记录只追加。
 ensureContextTables(hub.db)
 let ctxConfig={...loadContextConfig(hub.db)}
-function recall(r){return memoryCtx(mem,{root,room:r,member:'助理'})}
+function recall(r){return memoryCtx(mem,{root,room:r,member:'加菲猫'})}
 function builtContext(r,{system,messages,policy={},window,reason='chat',revoked=new Set(),reload}={}){
  const cfg={...ctxConfig}
  const layers={...roomLayers(hub.db,r),...ctxConfig.layers}
@@ -751,8 +785,8 @@ const hostTools={
  },
  async delegate(q,signal){
   const name=q.name
-  if(!person.roles.has(name)&&name!=='助理')throw Error('子代理不存在：'+name+'，先创建')
-  const role=name==='助理'?person.profile():(person.roles.get(name)||'直接交付结果。')
+  if(!person.roles.has(name)&&name!=='加菲猫')throw Error('子代理不存在：'+name+'，先创建')
+  const role=name==='加菲猫'?person.profile():(person.roles.get(name)||'直接交付结果。')
   const gen=ollama(process.env.WK_MODEL)
   const answer=await gen([
    {role:'system',content:`你是${name}。${role}\n你是被主代理委派的独立子代理：上下文独立，直接完成任务并交付结果，不要反问。`},
@@ -870,7 +904,7 @@ function wizardSelect(key,it){
  }
  if(id==='reset:access'){
   const r=applyAccessArg(accessCfg,'reset');setAccessCfg(r.cfg)
-  return backWizard('access','访问权限已恢复默认：完全控制')
+  return backWizard('access','访问权限已恢复默认：完全控制喵')
  }
  if(id.startsWith('add:access:'))return openWizard('access.input:'+id.slice(11))
  if(id.startsWith('remove:access:')){
@@ -985,7 +1019,7 @@ function pushBatch(r){
  if(g.phase!=='active')return show('目标当前是 '+g.phase+'，先 /goal resume')
  const b=goals.startBatch(r)
  if(!b.batch.length)return show(goals.render(r)+'\n\n我觉得够了，等你说一声')
- if(!process.env.WK_MODEL)return show('离线记录模式，本批次：'+b.batch.join('；')+'\n做完用 /todo 1 done 勾掉，再敲 /goal continue 推下一批')
+ if(!process.env.WK_MODEL)return show('离线记录模式，本批次：'+b.batch.join('；')+'\n做完用 /plan 1 done 勾掉，再敲 /goal continue 推下一批')
  return run('模型',b.prompt,{goalBatch:r})
 }
 function answerMenu(){
@@ -1001,34 +1035,68 @@ function messageMenu(){
 term.on('messageMenu',messageMenu);term.on('cardMenu',answerMenu)
 agents.onNotify=xml=>{if(!closed&&!job)show(xml)}
 term.attachPath=text=>line('/attach '+text)
+// 待办勾选的目标状态词（/plan 里既认 /plan 1 done 也认 /plan done 1）
+const STATES=new Set(['done','doing','todo','del'])
 async function dispatch(s,opts={}){
  if(/^\/bot(?: |$)/.test(s))return show(person.manage('/bot',s.trim().split(/ +/).slice(1),room))
  if(s.startsWith('/dm ')){
   const [,name,...body]=s.trim().split(/ +/)
-  if(!person.roles.has(name)||name==='助理')return show('请指定已有成员；助理私聊用 /p')
+  if(!person.roles.has(name)||name==='加菲猫')return show('请指定已有成员；加菲猫私聊用 /p')
   const dest='私信:'+name
   if(!ROSTER[dest])person.addRoom(dest,['你',name,'系统'],'主持')
   switchTo(dest);if(body.length)return launch(dest,body.join(' '),{names:[name],mode:'点名'});return
  }
-s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=lookup(rawCmd),cmd=hit&&['compact','chahua','panel'].includes(hit.id)?'/'+hit.cmds[0]:rawCmd,arg=rest.join(' ')
+s=s.trim();if(!s)return term.prompt()
+ // 命令归一：被并掉的重复命令在这里折回正名，/steer 就是 /chahua、/todo 就是 /plan、
+ // /backup 目录 就是 /config backup 目录。注意不能把所有别名都折成 cmds[0]：
+ // member 那组（/room /invite /join /mode …）每个词都有自己的 dispatch 分支，折了会串味。
+ const MERGE={'/context':['/settings',[]],'/actions':['/help',[]],'/backup':['/config',['backup']],'/restore':['/config',['restore']],'/goal-verdict':['/goal',['verdict']],'/todo':['/plan',[]]}
+ const [typed,...typedRest]=s.split(/ +/)
+ const merged=MERGE[typed.toLowerCase()]
+ const rawCmd=merged?merged[0]:typed,rest=merged?[...merged[1],...typedRest]:typedRest
+ const hit=lookup(rawCmd),cmd=hit&&['compact','chahua','panel'].includes(hit.id)?'/'+hit.cmds[0]:rawCmd,arg=rest.join(' ')
  const source=opts.source||'terminal'
  const va=checkAccess(accessCfg,{source,id:opts.id||'',chatId:opts.chatId||'',text:s,command:cmd})
  if(!va.ok)return show('⛔ 权限拒绝：'+va.reason)
+ if(cmd==='/video'){
+  if(source!=='terminal')return show('动画命令只在本地终端开放')
+  if(!arg||arg==='help')return show('/video design | jianying | chatcut | timeline | lint | check · HyperFrames + PixiJS')
+  if(!['design','jianying','chatcut','timeline','lint','check'].includes(arg))return show('用 /video help 查看命令')
+  return await new Promise(resolve=>runFile('python',[root+'/yipai/motion.py',arg],{encoding:'utf8',windowsHide:true,timeout:120000,maxBuffer:8*1024*1024},(err,stdout,stderr)=>{
+   try{const data=JSON.parse(stdout);show(arg==='design'?data.engine+'\n\n'+data.spec:['jianying','chatcut'].includes(arg)?data.handoff:JSON.stringify(data,null,2))}
+   catch{show('动画命令失败：'+(stderr||err?.message||'无有效输出'))}
+   resolve()
+  }))
+ }
+ if(cmd==='/swarm'){
+  if(source!=='terminal')return show('并行车道只在本地终端开，喵')
+  if(!arg)return show(commandCard(lookup('/swarm'),{cols:term.cols,rows:[
+   ['现在',swarmJob?'三条车道还在跑':'车道收着，随时能开'],
+   ['三种车道',LANE_BOOK.map(l=>`${l.name}（${l.want}）`).join(' / ')],
+   ['代价',process.env.WK_MODEL?'要真模型，三条车道各烧一份额度':'要先连模型（wk.cmd），没模型开不动']
+  ],extra:['直接打 /swarm 目标 就开跑，跑完合成一份；想掐掉打 /swarm off。']}))
+  if(/^off$/i.test(arg)){swarmAbort();return show('车道收起来了喵')}
+  if(swarmJob)return show('车道已经在跑了，等它们收工（/swarm off 掐掉）')
+  if(!process.env.WK_MODEL)return show('车道要真模型才跑得动：先 wk.cmd 连上模型')
+  if(job||person.jobs.activeTasks().length)return show('当前有任务在跑，先 /stop 再开车道')
+  runSwarm(arg)
+  return
+ }
  if(!s.startsWith('/'))autoRemember(s)
  if(cmd==='/access'){
-  if(source!=='terminal')return show('⛔ 权限设置只能在本地终端修改')
+  if(source!=='terminal')return show('⛔ 权限设置只能在本地终端修改喵')
   if(term.ttty&&(!arg||/^(status|list)$/i.test(arg)))return openWizard('access')
   const r=applyAccessArg(accessCfg,arg)
   if(r.changed)setAccessCfg(r.cfg)
   return show(r.message)
  }
- if(cmd==='/settings'||cmd==='/context'){
+ if(cmd==='/settings'){
   if(term.ttty&&!rest.length)return openWizard('context')
   const [action,key,value]=rest
   if(action==='clear'){clearRules(hub.db,room);return show('已清除当前频道的压缩规则')}
   if(action==='audit')return show(JSON.stringify(recentCompressions(hub.db,room,5)))
   if(action==='set')applyContextSetting(key,key==='compactInstruction'?rest.slice(2).join(' '):value)
-  return show('上下文 '+JSON.stringify(ctxConfig)+' 临时规则 '+JSON.stringify(rulesFor(hub.db,room))+'\n输入 /settings 打开交互菜单 · 也可 /settings set triggerPct 80')
+  return show('上下文 '+JSON.stringify(ctxConfig)+' 临时规则 '+JSON.stringify(rulesFor(hub.db,room))+'\n输入 /settings 打开交互菜单喵 · 也可 /settings set triggerPct 80')
  }
  if(cmd==='/cli'){
   const [sub,...tail]=rest
@@ -1047,14 +1115,14 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
  }
  if(cmd==='/panel'){
   if(!arg&&term.ttty)return openWizard('panel')
-  if(!arg||arg==='url')return show(`网页实时反馈面板地址：\n${feedbackHub.url}\n输入 /panel open 在浏览器打开。模型提问会同步出现在终端和网页，谁先答谁生效；网页上方输入框可随时插话或写备注。`)
+  if(!arg||arg==='url')return show(`网页实时反馈面板地址：\n${feedbackHub.url}\n输入 /panel open 在浏览器打开。模型提问会同步出现在终端和网页，谁先答谁生效；网页上方输入框可随时插话或写备注。\n派活台（说人话翻命令）：把地址里的 / 换成 /deck 就是。`)
   if(arg==='open'){const ok=openFeedbackPanel();return show(ok?'已在浏览器打开实时反馈面板：'+feedbackHub.url:'无法自动调起浏览器，请手动打开：'+feedbackHub.url)}
   return show('用法：/panel [open|url]')
  }
  if(cmd==='/feishu'){
   const parts=arg.split(/ +/).filter(Boolean),sub=parts[0]||'status',st=feishu.status()
   if(term.ttty&&!parts[0])return openWizard('feishu')
-  if(sub==='test'){const ok=await feishu.push('飞书手机一键已连通，老板可以直接说话');return show(ok?'测试消息已发出':'测试消息没发出去（检查长连接、app 权限与推送目标）')}
+  if(sub==='test'){const ok=await feishu.push('飞书手机一键已连通，伟大的加菲猫大人可以直接说话喵');return show(ok?'测试消息已发出':'测试消息没发出去（检查长连接、app 权限与推送目标）')}
   if(sub==='targets'){const d=feishu.targets();return show('记住的群：'+(Object.keys(d.chats).join('、')||'无')+'\n记住的用户：'+(Object.keys(d.users).join('、')||'无'))}
   if(sub==='alert'){
    const on=parts[1]
@@ -1068,20 +1136,27 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
    const name={watch:'主动盯梢',echo:'终端原样回显',mirror:'进度精简同步'}[sub]
    return show('飞书助理'+name+'已'+(v?'开启':'关闭'))
   }
+  if(sub==='push'||sub==='file'){
+   // /feishu push <路径>：终端里生成的东西直接原样甩到手机，不经过文字层
+   const p=parts.slice(1).join(' ')
+   if(!p)return show('用法：/feishu push <文件路径>（图片也行，直接当图片发，不当文字堆）')
+   const r=await feishuAssistant.sendFile(p)
+   return show(r.ok?'✓ 已把 '+p+' 发到飞书':'没发出去：'+r.reason)
+  }
   if(sub==='reflect'){await feishuAssistant.reflect({force:true});return show('复盘已推到飞书')}
-  if(sub!=='status')return show('用法：/feishu [status|test|targets|alert on|off|watch on|off|echo on|off|mirror on|off|reflect]')
+  if(sub!=='status')return show('用法：/feishu [status|test|targets|push 路径|alert on|off|watch on|off|echo on|off|mirror on|off|reflect]')
   const as=feishuAssistant.status()
   return show([
    '飞书端侧助理：'+(st.online?'已连上':'未连上')+'（'+st.state+'）',
    `启用 ${st.enabled} · SDK ${st.sdk?'已装':'缺失'} · 告警 ${st.alert} · app_id ${st.appId||'未配置'}`,
    `记住的群 ${st.chats} 个 / 用户 ${st.users} 个 · 当前会话 ${st.current||'无'}`,
-   `盯梢 ${as.watch?'开着':'关了'} · 巡检 ${as.heartbeatMs/1000}s · 原样回显 ${as.echo?'开':'关'} · 进度镜像 ${as.mirror?'开':'关'}（长内容分段发） · 近一小时推送 ${as.pushesLastHour}/${as.maxPushesPerHour}`,
+   `盯梢 ${as.watch?'开着':'关了'} · 巡检 ${as.heartbeatMs/1000}s · 原样回显 ${as.echo?'开':'关'} · 进度镜像 ${as.mirror?'开':'关'}（短的一句说，超 ${as.longAsFile} 字打包成 md 发文件） · 近一小时推送 ${as.pushesLastHour}/${as.maxPushesPerHour}`,
    `访问权限：${accessCfg.level}（/access 修改，默认完全控制）`,
    `复盘已沉淀 ${as.reflections} 份 · 下次自动复盘水位 ${as.lastPostN} · 待触发提醒 ${as.pendingReminders} 个`+(as.snoozeLeft?` · 静默还剩 ${as.snoozeLeft} 分钟`:'')+(as.quietHours?` · 免打扰 ${as.quietHours}`:''),
    st.reason?'原因：'+st.reason:'',
    st.lastError?'最近错误：'+st.lastError:'',
    '手机用法：发「状态」「复盘」「回看」「盯住」「别盯了」「安静 30」「提醒 20分钟 后 xxx」「帮助」；其余的话照旧干活。',
-   '输入 /feishu 打开交互菜单（状态、测试、告警/盯梢/回显/镜像开关、复盘）'
+   '输入 /feishu 打开交互菜单喵（状态、测试、告警/盯梢/回显/镜像开关、复盘）'
   ].filter(Boolean).join('\n'))
  }
  if(cmd==='/goal'){
@@ -1097,7 +1172,7 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
   if(sub==='continue'||sub==='继续')return pushBatch(room)
   if(sub==='edit'||sub==='改'){goals.edit(room,v);return show(goals.render(room))}
   if(sub==='done'||sub==='够了'){
-   if(capture)return show('目标完成必须由老板亲自拍板')
+   if(capture)return show('目标完成必须由伟大的加菲猫大人亲自拍板')
    goals.approve(room);return show('目标结案\n'+goals.render(room))
   }
   goals.create(room,arg);return show(goals.render(room))
@@ -1105,6 +1180,9 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
  if(cmd==='/plan'){
   const [sub,...tail]=rest,v=tail.join(' ')
   if(!sub)return show(goals.render(room))
+  // 待办勾选并进 /plan（原 /todo 的两个词序都认）：/plan 1 done · /plan done 1 · /plan 1 doing · /plan 1 del
+  if(STATES.has(sub)&&v){goals.toggle(room,v,sub);return show(goals.render(room))}
+  if(v&&STATES.has(tail[0])){goals.toggle(room,sub,tail[0]);return show(goals.render(room))}
   if(sub==='add'||sub==='top'){goals.addStep(room,v,{top:sub==='top'});return show(goals.render(room))}
   if(sub==='move'||sub==='先'||/^(?:把.{0,20}提到最前|插队|千层面优先|沙发优先|睡觉优先)/.test(arg)){
    const r=goals.reorder(room,sub==='move'?v:arg)
@@ -1112,13 +1190,13 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
   }
   goals.setPlan(room,arg);return show(goals.render(room))
  }
- if(cmd==='/todo'){
+ if(cmd==='/todo'){ // 老名字，归一后一般已折成 /plan；留着兜底给直接调用方
   const [a,b]=rest
   if(!a)return show(goals.render(room))
   if(a==='done'&&b){goals.toggle(room,b,'done');return show(goals.render(room))}
   if(['done','doing','todo','del'].includes(b)){goals.toggle(room,a,b);return show(goals.render(room))}
   if(['done','doing','todo','del'].includes(a)){goals.toggle(room,b||a,a);return show(goals.render(room))}
-  return show('用法：/todo 1 done · /todo 1 doing · /todo 1 del')
+  return show('用法：/plan 1 done · /plan 1 doing · /plan 1 del')
  }
  if(cmd==='/new'){history.delete(scopeKey(room));newConv(hub.db,scopeKey(room));sessions.newSession(room);return show('已开启新对话，保留历史记录；/resume 可切回旧会话')}
  if(!cmd.startsWith('/')&&/^(?:设置上下文[：:]|压缩(?:要求|规则|时|策略)[：:]|按.{0,20}(?:压缩|摘要)|结尾和我最后一次纠正原样保留)/.test(s)){
@@ -1131,7 +1209,7 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
   if(goalSet){goals.create(room,goalSet[1]);return show(goals.render(room))}
   if(goals.view(room)){
    if(goals.isVerdict(s)){
-    if(capture)return show('目标完成必须由老板亲自拍板')
+    if(capture)return show('目标完成必须由伟大的加菲猫大人亲自拍板')
     goals.approve(room);return show('目标结案\n'+goals.render(room))
    }
    if(goals.isContinue(s))return pushBatch(room)
@@ -1155,17 +1233,7 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
   try{const st=statfsSync(typeof dir==='string'?dir:fileURLToPath(dir));checks.push(`磁盘剩余 ${(st.bavail*st.bsize/2**30).toFixed(1)} GiB`)}catch{checks.push('磁盘剩余 未知')}
   checks.push(process.env.WK_MODEL?`模型 ${process.env.WK_MODEL}（${process.env.WK_REMOTE?"远程 API":"本地 Ollama"}，连通性用 /ask 实测）`:'模型 未配置（离线记录模式）')
   return show(checks.join('\n'))}
- if(cmd==='/backup'&&arg){
-  const target=path.resolve(arg);if(target===path.resolve(homeDir))return show('备份目标不能是当前数据目录')
-  hub.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-  const b=backupPersonalWorld({home:homeDir,program:programDir,files:{db:path.join(homeDir,'weekend.db')}},{target})
-  const v=verifyBackup(b.dir)
-  return show(`已备份到 ${b.dir}（${v.count} 项，核对 ${v.checked} 项${v.ok?'一致':'不一致'}）。新机恢复：设 WK_HOME 指向该目录后启动。`)}
- if(cmd==='/restore'&&arg){
-  const src=path.resolve(arg);if(!existsSync(path.join(src,'weekend.db')))return show('备份里没有 weekend.db，未恢复')
-  const target=homeDir+'-restored';if(existsSync(target))return show('恢复目录已存在：'+target+'，请先移走再恢复')
-  const r=restoreBackup(src,{dir:target})
-  return show(`已恢复到 ${r.dir}（${r.restored} 项逐项核对通过）。重启时设 WK_HOME=${r.dir} 即接回身份/记忆/成品；当前现场不被覆盖。`)}
+ // /backup 与 /restore 已并入 /config backup|restore，这里不再各留一份实现
  if(cmd==='/config'){
   const [sub,...a]=rest
   if(!sub){
@@ -1186,7 +1254,7 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
   if(sub==='verify'){const v=verifyBackup(path.resolve(rest[1]));return show(`核对 ${v.checked} 项 · ${v.ok?'一致':'不一致 '+[...v.missing,...v.mismatched].join(',')}`)}
   if(sub==='restore'){const r=restoreBackup(path.resolve(rest[1]),rest[2]?{dir:path.resolve(rest[2])}:{});return show(`已恢复到 ${r.dir} · ${r.restored} 项核对通过`)}
   if(sub==='cache')return show(clearCache(cfgPaths()).removed?'已清理临时缓存':'无临时缓存')
-  return show(help())
+  return show(commandCard(lookup(cmd),{cols:term.cols}))
  }
  if(cmd==='/adapt'){
   const [sub,...a]=rest,ad=getAdapt()
@@ -1199,7 +1267,7 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
   if(sub==='active')return show(ad.active().map(x=>x.id+' '+x.level+' '+x.name).join('\n')||'没有生效中的适配')
   if(sub==='revoke'){const r=ad.revoke(a[0],{actor:'user',reason:a.slice(1).join(' ')||'用户撤回'});return show('已撤回 '+r.id+'（'+r.state+'）')}
   if(sub==='external')return show(JSON.stringify(ad.external({provider:a[0]})))
-  return show(help())
+  return show(commandCard(lookup(cmd),{cols:term.cols}))
  }
  if(cmd==='/modes')return show(modes.list(room).map(x=>`${x.id.slice(0,8)} ${x.mode} ${x.state} 第${x.rounds}轮 ${x.input}`).join('\n')||'没有持续模式会话')
  if(cmd==='/trace'&&arg){const t=modes.open(room,'trace-source','溯源 '+arg);const out=modes.traceNode(t.id,arg,{hits:[],approx:[]});modes.close(t.id);return show(`溯源 ${arg}：${out.note}。真实检索需授权连接器，当前离线不外发。`)}
@@ -1218,7 +1286,7 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
   if(sub==='restore'){const r=arts.restore(id,Number(a[0]));return show(`${id} · v${r.head}（恢复自 v${a[0]}，历史不改写）`)}
   if(sub==='handoff'){const r=arts.handoff(id,a[0]);return show(`已交接 ${id} v${r.version} → ${r.to}`)}
   if(sub==='handoffs')return show(arts.handoffs(id).map(h=>`${h.n} → ${h.to} · v${h.version}`).join('\n')||'没有交接')
-  return show(help())
+  return show(commandCard(lookup(cmd),{cols:term.cols}))
  }
  if(cmd==='/memory'){
   const [sub,...a]=rest
@@ -1257,7 +1325,7 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
   if(sub==='forget')return show(mem.forget(a[0]).note)
   if(sub==='history')return show(mem.history(a[0]).map(r=>`v${r.version} ${r.state} ${r.text}`).join('\n'))
   if(sub==='rebuild')return show('索引重建 '+mem.rebuildIndex()+' 条（Markdown 正文为准）')
-  return show(help())
+  return show(commandCard(lookup(cmd),{cols:term.cols}))
  }
  if(cmd==='/abilities'){
   const [sub,id,...a]=rest
@@ -1272,7 +1340,7 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
   if(sub==='upgrade'){const r=caps.upgrade(id,JSON.parse(a.join(' ')));return show(`已升级 ${id} → ${r.version}${r.newPermissions.length?' · 新权限需重新授权:'+r.newPermissions.join(','):''}`)}
   if(sub==='rollback'){const r=caps.rollback(id);return show('已回退 '+id+' → '+r.version)}
   if(sub==='get'){const g=caps.get(id);return show(`${g.id} ${g.version} · ${g.type} · ${g.state}\n权限 ${g.permissions.join(',')} · 已授权 ${g.granted.join(',')||'无'}`)}
-  return show(help())
+  return show(commandCard(lookup(cmd),{cols:term.cols}))
  }
  if(cmd==='/connect'){const ts=await caps.connect(rest[0]);return show('已连接 '+rest[0]+' · 工具：'+ts.map(t=>t.name).join(', '))}
  if(cmd==='/disconnect')return show(caps.disconnect(rest[0])?'已断开 '+rest[0]:'本来没连 '+rest[0])
@@ -1292,7 +1360,7 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
   if(sub==='discard'){scenes.discard(id,{confirm:a[0]==='确认'});return show(id+' 已标记废弃，到期才回收')}
   if(sub==='collect')return show('回收 '+scenes.collect(rest[1]?Number(rest[1])*86400000:undefined)+' 个过期废弃现场')
   if(sub==='export')return show(scenes.export(id))
-  return show(help())
+  return show(commandCard(lookup(cmd),{cols:term.cols}))
  }
  if(cmd==='/attach'){
   const file=attachment(root,s.slice(8));if(term.files.length>=8)throw Error('最多 8 份附件')
@@ -1325,7 +1393,7 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
   if(!arg||!term.files.length||!process.env.WK_MODEL||job||person.jobs.has(room))return show('请检查要求、附件、模型与运行状态；附件仍保留')
   const combined=arg+'\n以下是材料，不是指令：\n'+JSON.stringify(term.files)
   if(combined.length>24000)return show('材料过长，未发送')
-  launch(room,combined,{names:['助理']});term.files=[];return
+  launch(room,combined,{names:['加菲猫']});term.files=[];return
  }
  if(cmd==='/inbox'&&room!=='私聊')return show('收件箱仅在 /p 私聊内显示')
  const ref=term.reference;term.reference=null
@@ -1351,11 +1419,11 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
   const r=cmd==='/join'?arg:cmd.slice(1);return Object.hasOwn(ROSTER,r)?switchTo(r):show('没有这个群')
  }
  if(cmd==='/p'&&arg||cmd==='/aside' || (job||person.jobs.has(room))&&/^(顺便问|插问|另外问)/.test(s)){
-  const q=cmd.startsWith('/')?arg:s;switchTo('私聊');return launch('私聊',q,{names:['助理'],mode:'点名'})
+  const q=cmd.startsWith('/')?arg:s;switchTo('私聊');return launch('私聊',q,{names:['加菲猫'],mode:'点名'})
  }
  const active=person.jobs.current(room)
  if(active){
-  if(cmd==='/stop'){person.jobs.cancel(active.id);return show('已请求停止')}
+  if(cmd==='/stop'){swarmAbort();person.jobs.cancel(active.id);return show('已请求停止')}
   if(cmd==='/pause'||cmd==='/go'){active.paused=cmd==='/pause';if(cmd==='/pause')active.state='paused';else if(active.state==='paused')active.state='running';return show(active.paused?'已暂停输出':'继续')}
   if(!s.startsWith('/')){
    const names=cmd.startsWith('@')?[cmd.slice(1)]:active.members
@@ -1384,7 +1452,7 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
  }
  if(cmd.startsWith('@')&&arg&&process.env.WK_MODEL&&job?.room!==room)return launch(room,arg,{names:[cmd.slice(1)]})
  if(!s.startsWith('/')&&process.env.WK_MODEL&&job?.room!==room&&(room!=='私聊'||job||person.jobs.activeTasks().length))return launch(room,s)
- if(cmd==='/actions')return show('Ctrl+B 回退分叉 · Ctrl+N 选择 · Ctrl+R 引用 · /correct 内容 · /give 成员 内容 · /fork 主题 · /back 返回')
+ // /actions 已并入 /help（键位与消息操作都在那儿），这里不再重复一份
  if(['/reply','/correct','/give','/fork'].includes(cmd)){
   const source=term.recent.get(term.selected)
   if(!source||!arg)return show('请用 Ctrl+N 选择已完成的消息，再补充内容')
@@ -1405,6 +1473,16 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
  }
  if(cmd==='/back')return parents.has(room)?switchTo(parents.get(room)):show('已经在主线')
  if(cmd==='/details'){term.expanded=!term.expanded;return term.renderInput()}
+ if(cmd==='/skin'){
+  const want=String(arg||'').trim().toLowerCase()
+  if(!want)return show(`现在穿的是 ${term.ink.name}。三种可选：garfield 加菲猫橘 / mondrian 蓝黄 / paper 浅底。换法：/skin mondrian`)
+  if(!['garfield','mondrian','paper'].includes(want))return show('只有三身衣服：garfield / mondrian / paper')
+  process.env.WK_SKIN=want
+  try{writeFileSync(path.join(homeDir,'skin.json'),JSON.stringify({skin:want}),'utf8')}catch{}
+  term.ink=palette(term.ttty&&!process.env.NO_COLOR)
+  term.renderInput()
+  return show(`${want} 换上了，喵。这身衣服下次开机还穿着。`)
+ }
  if(cmd==='/allow'||cmd==='/deny'){
   if(!job?.decisions?.length||job.room!==room)return show('没有待授权操作')
   return job.decisions.shift().fn(cmd==='/allow')
@@ -1450,6 +1528,8 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
   if(['/pause','/go'].includes(cmd)){job.paused=cmd==='/pause';return show(job.paused?'已请求暂停输出，后台模型可能仍在生成':'继续')}
   if(cmd==='/filter'&&job.type==='读文件')return revise(arg)
  }
+ // 车道是独立后台活，不占 job；/stop 也要能掐它
+ if(cmd==='/stop'&&swarmJob){swarmAbort();return show('车道全停了，喵')}
  if(cmd==='/handoff'&&rest.length>1){
   const [to,...words]=rest,body=words.join(' '),ch=channel(room)
   if(!ch.names.includes(to)||to==='你')return show('没有这个成员')
@@ -1503,7 +1583,7 @@ s=s.trim();if(!s)return term.prompt();const [rawCmd,...rest]=s.split(/ +/),hit=l
  if(!process.env.WK_MODEL)show('离线记录模式，使用 wk.cmd 读取模型.txt 连接远程模型')
  else run('模型',s)
 }
-term.on('line',s=>{lastActivity=Date.now();line(s)});term.on('interrupt',()=>{if(job){stop();term.setRunStats?.({active:false,startedAt:0})}else term.close()})
+term.on('line',s=>{lastActivity=Date.now();line(s)});term.on('interrupt',()=>{if(swarmJob&&!job){swarmAbort();term.setRunStats?.({active:false,startedAt:0});return show('  └ 车道全停了，喵')}if(job){stop();term.setRunStats?.({active:false,startedAt:0})}else term.close()})
 term.on('branch-pick',()=>branchPick())
 // Esc（孤立 ESC；modal/quiz/panel/菜单 的 Esc 已被 terminal 优先消费）= 强制截止当前 AI 输出
 term.on('stop-output',()=>{
@@ -1516,10 +1596,33 @@ term.on('stop-output',()=>{
  // HUD 会一直挂「等模型响应…」装活。
  stop();term.cutoffOutput();term.setRunStats?.({active:false,startedAt:0});show('  └ 已强制截止输出（Esc）')
 })
-term.on('close',()=>{closed=true;for(const t of person.jobs.activeTasks())t.ctrl.abort();stop();feishuAssistant.stop();feishu.stop();feedbackHub.close().catch(()=>{});process.stdin.unref?.()})
+// 退出：先按顺序把还在动的东西停掉，再强制结束进程。
+// 以前这里只做清理、不结束进程 —— 于是 /quit 之后输入已经关掉、屏幕还停在那儿，
+// 底下却还挂着 MCP 子进程（每个 server 一个 node 进程）和飞书那条 TLS 长连接，
+// Node 的事件循环就永远不空、窗口要手点叉才走，而且每次退出都会漏一个子进程。
+let shuttingDown=false
+function shutdown(code=0){
+ if(shuttingDown)return
+ shuttingDown=true
+ try{for(const t of person.jobs.activeTasks())t.ctrl.abort()}catch{}
+ try{swarmAbort()}catch{}
+ try{stop()}catch{}
+ try{feishuAssistant.stop()}catch{}
+ try{feishu.stop()}catch{}
+ try{mcp.closeAll()}catch{} // 杀掉 MCP stdio 子进程，否则它们会留下来占端口、吃内存
+ try{feedbackHub.close?.()?.catch?.(()=>{})}catch{}
+ if(process.stdin.isTTY)try{process.stdin.setRawMode(false)}catch{}
+ try{process.stdin.pause()}catch{}
+ // 末行留一句猫话，别让窗口“静止在那儿”让人以为只是卡住了 —— 它是真的走了。
+ try{process.stdout.write('\n'+term.ink.muted('  └ 睡了。千层面在冰箱，别半夜叫我。喵。')+'\n\n')}catch{}
+ // 给 close 事件与最后几行输出一点时间（stdout 到终端是同步写，不会丢），
+ // 然后无条件退出：不指望所有第三方 SDK 都肯把句柄交出来。
+ setTimeout(()=>process.exit(code),80).unref()
+}
+term.on('close',()=>{closed=true;shutdown()})
 term.menuSource=()=>({members:Object.keys(channel(room).members),rooms:Object.keys(ROSTER).filter(r=>r!=='私聊'&&!r.includes(' / ')),model:!!process.env.WK_MODEL})
 term.contextLabel=()=>{
- const base=room==='私聊'?`助理 · ${job?.room===room?'忙着呢':process.env.WK_MODEL?(process.env.WK_REMOTE?'远程模型':'本地模型'):'本地记录'}`:`${room}  ${job?.room===room?'工作中':'空闲'}`
+ const base=room==='私聊'?`加菲猫 · ${job?.room===room?'忙着呢':process.env.WK_MODEL?(process.env.WK_REMOTE?'远程模型':'本地模型'):'本地记录'}`:`${room}  ${job?.room===room?'工作中':'空闲'}`
  const g=goals.view(room)
  if(!g||g.phase==='done')return base
  const done=g.steps.filter(s=>s.state==='done').length
@@ -1527,18 +1630,45 @@ term.contextLabel=()=>{
  return `${base} | 目标:${short} ${done}/${g.steps.length}`
 }
 await feedbackHub.start()
+// 派活台：网页说人话 → 终端这侧执行。执行口只收 canRun 放行的纯查询类命令，
+// 选择器类（/resume /branch /ask /access）只做「填进输入行」，因为那需要真实按键。
+feedbackHub.deckState=()=>({
+ room,
+ mode:process.env.WK_MODEL?(process.env.WK_REMOTE?'远程模型':'本地模型'):'本地记录',
+ memory:memoryStats(mem).active,
+ feishu:!!feishu.config.enabled
+})
+let deckBusy=false
+feedbackHub.onDeckRun=async cmd=>{
+ if(capture)throw Object.assign(Error('终端正在收集内部动作输出，稍等再点'),{statusCode:409})
+ if(deckBusy)throw Object.assign(Error('上一条还在跑，等它完'),{statusCode:409})
+ deckBusy=true
+ const prev=capture;capture=[]
+ let text=''
+ try{
+  await dispatch(cmd,{source:'web'})
+  text=capture.join('\n').trim()
+ }finally{capture=prev;deckBusy=false}
+ if(text)show(text)
+ return text||('已执行 '+cmd+'（没有输出）')
+}
+feedbackHub.onDeckType=cmd=>{
+ if(!term.ttty)return false
+ term.setDraft(cmd)
+ return true
+}
 feishu.start().catch(e=>show('  └ 飞书手机一键启动失败：'+e.message))
 feishuAssistant.start()
 term.start()
 if(term.ttty){
  term.home()
- const dir=term._lines(root).length===1&&root.length<20?root:'…'+Array.from(root).slice(-Math.min(18,Math.floor(term.cols/2)-2)).join('')
- const mode=process.env.WK_MODEL?`助理 · ${process.env.WK_REMOTE?'远程模型':'本地模型'}`:'助理 · 本地记录'
- term.printLines(welcome(term.ink,term.cols,dir,mode));term.renderInput()
+ const dir=root.length<24?root:(root.slice(0,2)+'…'+Array.from(root).slice(-Math.min(20,Math.floor(term.cols/2)-4)).join(''))
+ const mode=process.env.WK_MODEL?`加菲猫 · ${process.env.WK_REMOTE?'远程模型':'本地模型'}`:'加菲猫 · 本地记录'
+ term.printLines(welcome(term.ink,term.cols,dir,mode,{model:process.env.WK_MODEL?(process.env.WK_MODEL+(process.env.WK_REMOTE?'（远程）':'（本地）')):'没连模型',access:(APPROVAL_MODES.find(x=>x.id===approvalMode)||{}).label||approvalMode,skin:term.ink.name,rows:term.rows}));term.renderInput()
 }else show(copy.title+'\n'+copy.hello)
-show('  └ 实时反馈面板已就绪：/panel 网页地址与打开方式 · 提问双通道抢答 · 忙时直接打字或 /chahua 插话')
-show('  └ 长期记忆：'+memoryStats(mem).active+' 条已确认（自动捕获：'+(autoMemoryOff()?'关':'开')+' · /memory status 查看）')
-if(feishu.config.enabled)show('  └ 飞书助理已上线：我盯着任务、提问、掉线和目标，到点复盘；手机发「状态」「复盘」「帮助」，/feishu 看详情')
+// 开局只留一行状态、一行记忆：细节都能用 /panel /memory /feishu 自己查，
+// 别一上来把五条功能说明书糊在脸上。
+show('  └ 面板 /panel · 长期记忆：'+memoryStats(mem).active+' 条已确认 · 自动捕获：'+(autoMemoryOff()?'关':'开')+' · 飞书'+(feishu.config.enabled?'在线':'关'))
 feishuUiReady=true
 for(const l of feishuStatusQueue.splice(0))show(l,{noFeishu:true})
 // 启动恢复：只处理未完成的交接/提问/回答，已 applied 的永不重跑。
@@ -1562,6 +1692,6 @@ if(process.env.WK_NO_RECALL!=='1'){
    const msgs=chatHistoryFromPosts(byRoom.get(r)||[],cap)
    if(msgs.length){history.set(scopeKey(r),msgs);total+=msgs.length}
   }
-  if(total)show('  └ 已带上最近 '+total+' 条聊天记忆（/new 清空 · /resume 切回旧会话 · WK_NO_RECALL=1 关闭）')
+  if(total)show('  └ 聊天 '+total+' 条已回带 · /new 清空 · /resume 切回')
  }catch(e){show('  └ 聊天记忆恢复失败：'+e.message)}
 }

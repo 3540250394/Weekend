@@ -15,10 +15,10 @@ function fixture(){
 }
 
 test('抽取：显式记住、称呼、偏好、纠偏，且跳过问句与一次性动作',()=>{
- const items=extract('记住：千层面大于一切\n叫我老板\n以后句末带喵\n不要卡片嵌套\n明天提醒我开会\n现在几点？',{room:'私聊',project:'/p'})
+ const items=extract('记住：千层面大于一切\n叫我伟大的加菲猫大人\n以后句末带喵\n不要卡片嵌套\n明天提醒我开会\n现在几点？',{room:'私聊',project:'/p'})
  assert.deepEqual(items.map(x=>x.domain),['project-fact','identity','preference','correction'])
  assert.equal(items[0].text,'千层面大于一切')
- assert.equal(items[1].text,'用户称呼：老板')
+ assert.equal(items[1].text,'用户称呼：伟大的加菲猫大人')
  assert.equal(items[2].text,'句末带喵')
  assert.equal(items[3].text,'卡片嵌套')
  assert.equal(items[0].condition.project,'/p')
@@ -60,12 +60,12 @@ test('写入：确认入库、Markdown 落盘、去重与冲突替代保留历�
 test('上下文注入：按房间/项目过滤，私聊全局偏好在重启后可见',async()=>{
  const f=fixture()
  try{
-  capture(f.mem,'以后不要卡片嵌套\n叫我老板',{room:'私聊',project:'/p'})
+  capture(f.mem,'以后不要卡片嵌套\n叫我伟大的加菲猫大人',{room:'私聊',project:'/p'})
   capture(f.mem,'本群用紧凑排版',{room:'设计群',project:'/p'})
   await Promise.resolve()
   const f2=memory({db:f.db,dir:join(f.dir,'memory')})
-  const priv=f2.relevant({project:'/p',room:'私聊',member:'助理'},{domains:['identity','preference','correction','project-fact','method']})
-  assert.ok(priv.render().includes('用户称呼：老板'))
+  const priv=f2.relevant({project:'/p',room:'私聊',member:'加菲猫'},{domains:['identity','preference','correction','project-fact','method']})
+  assert.ok(priv.render().includes('用户称呼：伟大的加菲猫大人'))
   assert.ok(priv.render().includes('不要卡片嵌套'))
   assert.ok(!priv.render().includes('本群用紧凑排版'))
   const grp=f2.query({project:'/p',room:'设计群',domains:['group-shared']})
@@ -74,8 +74,8 @@ test('上下文注入：按房间/项目过滤，私聊全局偏好在重启后�
   // 统一上下文注入：全局偏好在私聊与群聊都生效，群共享只在对应群出现
   const privCtx=memoryContext(f2,{root:'/p',room:'私聊'})
   const grpCtx=memoryContext(f2,{root:'/p',room:'设计群'})
-  assert.ok(privCtx.includes('用户称呼：老板'))
-  assert.ok(grpCtx.includes('用户称呼：老板'))
+  assert.ok(privCtx.includes('用户称呼：伟大的加菲猫大人'))
+  assert.ok(grpCtx.includes('用户称呼：伟大的加菲猫大人'))
   assert.ok(grpCtx.includes('本群用紧凑排版'))
   assert.ok(!privCtx.includes('本群用紧凑排版'))
  }finally{f.cleanup()}

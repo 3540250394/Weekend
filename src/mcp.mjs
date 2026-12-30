@@ -86,7 +86,14 @@ export function createMcpRegistry({root,home,managed=null,spawnFn=spawn,fetchFn=
     try{child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params:params??{}})+'\n')}catch(e){pending.delete(id);clearTimeout(p.timer);reject(e)}
    })
   }
-  return {rpc,close(){try{child.kill?.()}catch{}},alive:()=>!dead}
+  // 关掉一个 stdio server。Windows 上必须连树一起杀：我们把 server 包在 `cmd.exe /c npx …`
+  // 里，child.kill() 只杀 cmd，真正的 node/python 会被过继给系统继续跑 ——
+  // 每个 /quit 漏一个，几轮下来机器上就躺着一排僵尸 MCP。
+  const killTree=()=>{
+   if(process.platform==='win32'&&child.pid)return spawn('taskkill',['/pid',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'})
+   return child.kill?.()
+  }
+  return {rpc,close(){try{killTree()}catch{}},alive:()=>!dead}
  }
  // HTTP（Streamable HTTP / SSE 响应体）客户端。
  function httpClient(cfg){

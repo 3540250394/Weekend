@@ -90,10 +90,10 @@ export function applyAccessArg(cfg,arg=''){
  if(level&&!v){
   const next={...cur,level}
   const l=ACCESS_LEVELS.find(x=>x.id===level)
-  return {cfg:next,message:`已切换访问等级：${l.label} · 输入 /access 打开交互菜单`,changed:true}
+  return {cfg:next,message:`已切换访问等级：${l.label} · 输入 /access 打开交互菜单喵`,changed:true}
  }
  if(op==='list')return {cfg:cur,message:renderAccess(cur),changed:false}
- if(op==='reset')return {cfg:{...DEFAULT_ACCESS,allowIds:[],denyIds:[],blockedCommands:[],extraRoots:[]},message:'访问权限已恢复默认：完全控制',changed:true}
+ if(op==='reset')return {cfg:{...DEFAULT_ACCESS,allowIds:[],denyIds:[],blockedCommands:[],extraRoots:[]},message:'访问权限已恢复默认：完全控制喵',changed:true}
  if((op==='allow'||op==='deny'||op==='remove'||op==='unallow')&&v){
   const next={...cur,allowIds:[...cur.allowIds],denyIds:[...cur.denyIds]}
   if(op==='allow'){next.allowIds.push(v);next.denyIds=next.denyIds.filter(x=>x!==v)}
@@ -101,20 +101,20 @@ export function applyAccessArg(cfg,arg=''){
   else{next.allowIds=next.allowIds.filter(x=>x!==v);next.denyIds=next.denyIds.filter(x=>x!==v)}
   next.allowIds=[...new Set(next.allowIds)];next.denyIds=[...new Set(next.denyIds)]
   const verb={allow:'已加入白名单',deny:'已加入黑名单',remove:'已移出名单',unallow:'已移出白名单'}[op]
-  return {cfg:next,message:`${verb}：${v} · 白名单 ${next.allowIds.length} / 黑名单 ${next.denyIds.length} · /access 打开交互菜单`,changed:true}
+  return {cfg:next,message:`${verb}：${v} · 白名单 ${next.allowIds.length} / 黑名单 ${next.denyIds.length} · /access 打开交互菜单喵`,changed:true}
  }
  if((op==='block'||op==='unblock')&&v){
   const cmd=normCmd(v)
   if(!cmd)return {cfg:cur,message:'用法：/access block /quit 或 /access unblock /quit',changed:false}
   const blockedCommands=op==='block'?[...new Set([...cur.blockedCommands,cmd])]:cur.blockedCommands.filter(x=>x!==cmd)
   const next={...cur,blockedCommands}
-  return {cfg:next,message:`${op==='block'?'已禁用':'已解禁'}命令 ${cmd} · /access 打开交互菜单`,changed:true}
+  return {cfg:next,message:`${op==='block'?'已禁用':'已解禁'}命令 ${cmd} · /access 打开交互菜单喵`,changed:true}
  }
  if((op==='root'||op==='unroot')&&v){
   const dir=v.replace(/^["']|["']$/g,'').replace(/[\\/]+$/,'')
   const extraRoots=op==='root'?[...new Set([...cur.extraRoots,dir])]:cur.extraRoots.filter(x=>x!==dir)
   const next={...cur,extraRoots}
-  return {cfg:next,message:`${op==='root'?'已添加':'已移除'}额外只读目录：${dir} · /access 打开交互菜单`,changed:true}
+  return {cfg:next,message:`${op==='root'?'已添加':'已移除'}额外只读目录：${dir} · /access 打开交互菜单喵`,changed:true}
  }
- return {cfg:cur,message:'输入 /access 打开交互菜单 · '+renderAccess(cur).split('\n').pop(),changed:false}
+ return {cfg:cur,message:'输入 /access 打开交互菜单喵 · '+renderAccess(cur).split('\n').pop(),changed:false}
 }

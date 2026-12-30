@@ -3,6 +3,8 @@
 import http from 'node:http'
 import {EventEmitter} from 'node:events'
 import {randomUUID} from 'node:crypto'
+import {readFileSync} from 'node:fs'
+import {deckHtml,parseIntent,canRun} from './deck.mjs'
 
 const MAX_BODY=128*1024
 const MAX_QUESTIONS=4
@@ -52,6 +54,15 @@ function sendJson(res,status,obj){
  const body=JSON.stringify(obj)
  res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'})
  res.end(body)
+}
+
+// 派活台页面的 Vue 运行时：直接吃项目里已装的全局构建（含模板编译器），不额外起构建链。
+let vueCache=null
+function vueGlobal(){
+ if(vueCache!==null)return vueCache
+ try{vueCache=readFileSync(new URL('../node_modules/vue/dist/vue.global.prod.js',import.meta.url),'utf8')}
+ catch{vueCache=''}
+ return vueCache
 }
 
 export class FeedbackHub extends EventEmitter{
@@ -120,6 +131,51 @@ export class FeedbackHub extends EventEmitter{
    if(!this.checkAuth(req,res,url))return
    res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'})
    res.end(panelHtml(this.token,this.sessionId));return
+  }
+  // ── 派活台：说人话 → 猫复述 → 填进终端或就地执行 ──
+  if(req.method==='GET'&&url.pathname==='/deck'){
+   if(!this.checkAuth(req,res,url))return
+   res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'})
+   res.end(deckHtml(this.token,this.sessionId));return
+  }
+  if(req.method==='GET'&&url.pathname==='/deck/vue.js'){
+   if(!this.checkAuth(req,res,url))return
+   const js=vueGlobal()
+   if(!js)return sendJson(res,404,{error:'找不到 node_modules/vue/dist/vue.global.prod.js'})
+   res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'max-age=86400','x-content-type-options':'nosniff'})
+   res.end(js);return
+  }
+  if(req.method==='GET'&&url.pathname==='/deck/state'){
+   if(!this.checkAuth(req,res,url))return
+   const s=typeof this.deckState==='function'?this.deckState()||{}:{}
+   return sendJson(res,200,{room:s.room||'私聊',mode:s.mode||'本地记录',memory:Number(s.memory)||0,feishu:!!s.feishu,panelUrl:'/panel?token='+encodeURIComponent(this.token)})
+  }
+  if(req.method==='POST'&&url.pathname==='/deck/parse'){
+   if(!this.checkAuth(req,res,url))return
+   const body=await readBody(req)
+   if(body.token!==this.token||body.sessionId!==this.sessionId)return sendJson(res,403,{error:'token/sessionId 不匹配'})
+   const text=String(body.text||'').slice(0,400)
+   return sendJson(res,200,{ok:true,candidates:parseIntent(text).map(({words,score,...a})=>a)})
+  }
+  if(req.method==='POST'&&url.pathname==='/deck/run'){
+   if(!this.checkAuth(req,res,url))return
+   const body=await readBody(req)
+   if(body.token!==this.token||body.sessionId!==this.sessionId)return sendJson(res,403,{error:'token/sessionId 不匹配'})
+   const cmd=String(body.cmd||'').trim().slice(0,300)
+   if(!canRun(cmd))return sendJson(res,400,{error:'这条不在这里执行：需要真实按键的交互命令只能在终端里点'})
+   if(typeof this.onDeckRun!=='function')return sendJson(res,503,{error:'终端没接上执行口'})
+   try{const out=await this.onDeckRun(cmd);return sendJson(res,200,{ok:true,text:String(out||'')})}
+   catch(e){return sendJson(res,e.statusCode||400,{error:e.message||'执行失败'})}
+  }
+  if(req.method==='POST'&&url.pathname==='/deck/type'){
+   if(!this.checkAuth(req,res,url))return
+   const body=await readBody(req)
+   if(body.token!==this.token||body.sessionId!==this.sessionId)return sendJson(res,403,{error:'token/sessionId 不匹配'})
+   const cmd=String(body.cmd||'').trim().slice(0,300)
+   if(!cmd)return sendJson(res,400,{error:'内容为空'})
+   if(typeof this.onDeckType!=='function')return sendJson(res,503,{error:'终端没接上输入口'})
+   try{return sendJson(res,200,{ok:!!this.onDeckType(cmd)})}
+   catch(e){return sendJson(res,400,{error:e.message||'填不进去'})}
   }
   if(req.method==='GET'&&url.pathname==='/events'){
    if(!this.checkAuth(req,res,url))return
@@ -299,16 +355,16 @@ button.danger{color:var(--red)}button:hover{filter:brightness(1.1)}
 #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#2c251d;border:1px solid var(--accent);padding:8px 16px;border-radius:999px;display:none;max-width:90vw}
 .queue{padding:10px 14px;border-left:3px solid var(--line);margin:4px 0;color:var(--muted);font-size:13px}.queue.cur{border-left-color:var(--accent);color:var(--fg)}
 </style></head>
-<body><header><h1>🐱 Weekend 实时反馈面板</h1><div class="muted"><span id="dot" class="dot"></span><span id="conn">连接中…</span> · 会话 ${sessionId.slice(0,8)}</div></header>
+<body><header><h1>🐱 Weekend 实时反馈面板</h1><div class="muted"><a href="/deck?token=${encodeURIComponent(token)}" style="color:#f39c12;text-decoration:none">派活台 ↗</a> · <span id="dot" class="dot"></span><span id="conn">连接中…</span> · 会话 ${sessionId.slice(0,8)}</div></header>
 <main>
 <div class="box">
  <div style="font-weight:700;color:var(--accent)">直接插话 / 加自己的见解</div>
- <div class="muted">不用等助理提问：指令会立刻打断当前等待、插队进正在跑的模型；备注只进入上下文。</div>
+ <div class="muted">不用等加菲猫提问：指令会立刻打断当前等待、插队进正在跑的模型；备注只进入上下文。</div>
  <textarea id="injectText" placeholder="例如：先别写架构，加一张时序图；或者把第 2 步换成吃千层面…"></textarea>
  <div class="row"><button class="btn primary" onclick="sendInject('instruction')">作为指令插话</button><button class="btn" onclick="sendInject('note')">只作备注注入上下文</button></div>
 </div>
 <div id="statusLine" class="muted" style="margin:8px 2px"></div>
-<div id="cards"><div class="box muted" id="empty">当前没有待回答的问题。助理需要你拍板时，问题卡片会实时出现在这里。</div></div>
+<div id="cards"><div class="box muted" id="empty">当前没有待回答的问题。加菲猫需要你拍板时，问题卡片会实时出现在这里。</div></div>
 </main><div id="toast"></div>
 <script>
 const TOKEN=${JSON.stringify(token)},SESSION=${JSON.stringify(sessionId)};
@@ -319,7 +375,7 @@ async function post(path,body){const r=await fetch(path,{method:'POST',headers:{
 function stateOf(id){if(!sel.has(id))sel.set(id,{checks:new Set(),answer:'',other:'',notes:''});return sel.get(id)}
 function render(){
  const wrap=$('#cards');wrap.innerHTML='';
- if(!pending.size){wrap.innerHTML='<div class="box muted" id="empty">当前没有待回答的问题。助理需要你拍板时，问题卡片会实时出现在这里。</div>';return}
+ if(!pending.size){wrap.innerHTML='<div class="box muted" id="empty">当前没有待回答的问题。加菲猫需要你拍板时，问题卡片会实时出现在这里。</div>';return}
  for(const [id,q] of pending){
   const st=stateOf(id),card=document.createElement('div');card.className='card active';
   const multi=!!q.multiSelect,opts=Array.isArray(q.options)?q.options:[];
@@ -352,7 +408,7 @@ function esc(s){return String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;
 function escAttr(s){return esc(s).replace(/"/g,'&quot;')}
 async function sendInject(kind){
  const text=$('#injectText').value.trim();if(!text)return toast('先写点内容');
- await post('/inject',{text,kind});$('#injectText').value='';toast(kind==='note'?'备注已注入上下文':'插话已发给终端和助理');
+ await post('/inject',{text,kind});$('#injectText').value='';toast(kind==='note'?'备注已注入上下文':'插话已发给终端和加菲猫');
 }
 function connect(){
  const es=new EventSource('/events?token='+encodeURIComponent(TOKEN));

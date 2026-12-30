@@ -4,6 +4,7 @@
 import {randomBytes,createHash} from 'node:crypto'
 import {mkdirSync,readFileSync,writeFileSync,existsSync,openSync,closeSync,unlinkSync,cpSync,readdirSync} from 'node:fs'
 import path from 'node:path'
+import {openJournal,evidenceOf,createEvolution,verifyPolicy,DEFAULT_POLICY,TERMINAL_REASONS} from './workflow.mjs'
 
 export const TERMINAL_STATES=new Set(['completed','failed','killed'])
 export const isTerminalTaskStatus=s=>TERMINAL_STATES.has(s)
@@ -141,10 +142,28 @@ export function pollMailbox(home,team,name){
  })
 }
 
-export function createAgentRuntime({root,home,runWorker,now=Date.now,maxConcurrent=4,maxDepth=1}={}){
+export function createAgentRuntime({root,home,runWorker,now=Date.now,maxConcurrent=4,maxDepth=1,graph=null,evolution=null,durable=false}={}){
  const tasks=new Map(),notifications=[],waiters=new Set()
+ const seenMessageIds=new Set(),approvals=new Map(),terminations=[]
+ const evo=evolution??(durable&&home?createEvolution({home,verifier:async policy=>verifyPolicy(policy)}):null)
+ const wfJournal=durable&&home?openJournal(path.join(home,'agent-workflow.jsonl')):null
+ const wfEvent=(kind,data={})=>wfJournal?.append(kind,data)
  let running=0;const slotWaiters=[]
+ // 图派生权：图中声明的节点由边决定派生与就绪，不再用 depth 粗暴截断。
+ const graphNodes=new Set(graph?.nodes??[])
+ const predecessors=name=>new Set((graph?.edges??[]).filter(e=>e[1]===name).map(e=>e[0]))
+ function readyByGraph(){
+  const ready=[]
+  for(const t of tasks.values()){
+   if(!['pending','approved'].includes(t.state))continue
+   if(!graphNodes.has(t.name))continue
+   const deps=[...predecessors(t.name)]
+   if(deps.every(d=>[...tasks.values()].some(x=>x.name===d&&x.state==='completed')))ready.push(t)
+  }
+  return ready
+ }
  function acquireSlot(task){
+  if(task.approvalPending)return Promise.resolve() // 挂起审批不是占槽 Promise
   if(running<maxConcurrent){running++;return Promise.resolve()}
   return new Promise(resolve=>slotWaiters.push({task,resolve}))
  }
@@ -159,8 +178,30 @@ export function createAgentRuntime({root,home,runWorker,now=Date.now,maxConcurre
   if(task._settled)return false
   task._settled=true
   if(task.endedAt==null)task.endedAt=now()
+  const reason=task.error==='human_rejected'?'human_rejected'
+   :task.state==='completed'?'completed':task.state==='killed'?'aborted':'failed'
+  terminations.push({reason,rounds:task.rounds??0,tokens:task.usage?.total_tokens??0})
+  if(terminations.length>500)terminations.splice(0,terminations.length-500)
+  try{evo?.observe({reason})}catch{}
+  wfEvent('terminal',{reason,node:task.description,state:task.state})
   if(task.notify){task.notification=formatNotification(task);pushNotification(task.notification)}
   task.resolveDone?.(task)
+  task.resolveSuspended?.(task)
+  return true
+ }
+ function answerApproval(answerId,decision){
+  const a=approvals.get(answerId)
+  if(!a||a.state!=='pending'){wfEvent('stale_answer',{answerId});return false}
+  a.state=decision==='approved'?'approved':'rejected'
+  wfEvent('approval_answer',{answerId,decision})
+  if(decision!=='approved'){
+   a.task.state='killed';a.task.error='human_rejected';a.task.endedAt=now()
+   settle(a.task)
+   return true
+  }
+  a.task.approvalPending=false;a.task.state='pending'
+  // task.promise 保持挂起时创建的同一个 Promise，由 settle() 统一解析到终态 task。
+  run(a.task)
   return true
  }
 
@@ -224,21 +265,38 @@ export function createAgentRuntime({root,home,runWorker,now=Date.now,maxConcurre
 
  function spawn(opts={}){
   if(typeof runWorker!=='function')throw Error('子代理执行器未接入')
-  const {description,prompt,name=null,subagentType=null,fork=false,isolation=null,runInBackground=true,parent=null,maxTurns=12,team='main',tools=null,notify=runInBackground}=opts
+  const {description,prompt,name=null,subagentType=null,fork=false,isolation=null,runInBackground=true,parent=null,maxTurns=12,team='main',tools=null,notify=runInBackground,key=null,approval=null}=opts
   if(typeof description!=='string'||!description.trim())throw Error('agent 需要 description')
   if(typeof prompt!=='string'||!prompt.trim())throw Error('agent 需要 prompt')
   const depth=opts.depth??0
-  if(depth>=maxDepth)throw Error('子代理不可再派生子代理（防递归）')
+  const derivedByGraph=graphNodes.has(description)
+  if(!derivedByGraph&&depth>=maxDepth)throw Error('子代理不可再派生子代理（防递归）')
+  if(key&&seenMessageIds.has(key)){wfEvent('duplicate_key',{key});return {id:null,state:'duplicate',result:'重复消息已忽略'}}
+  if(key)seenMessageIds.add(key)
   const kind=isolation==='remote'?'remote_agent':(opts.teammate?'in_process_teammate':'local_async')
   const aFork=!!fork&&!subagentType
   const id=(kind==='remote_agent'?'r-':'a-')+hex16()
-  const task={id,kind,name:name||description.slice(0,24),description,prompt,state:'pending',isolation:isolation||null,fork:aFork,
+  const approvalPending=!!approval?.pending
+  const task={id,key,kind,name:name||description.slice(0,24),description,prompt,state:approvalPending?'approved':'pending',isolation:isolation||null,fork:aFork,
    subagentType:subagentType||null,team,createdAt:now(),startedAt:null,endedAt:null,result:null,error:null,rounds:0,
-   ctrl:new AbortController(),pendingMessages:[],notify:!!notify,depth:depth+1,maxTurns,
+   ctrl:new AbortController(),pendingMessages:[],notify:!!notify,depth:depth+1,maxTurns,approvalPending,
+   answerId:approval?.answerId??null,derivation:derivedByGraph?'graph':'depth',
    history:aFork&&Array.isArray(parent?.messages)?parent.messages.map(m=>({role:m.role,content:m.content})):[],
    system:aFork?((parent?.system||'')+'\n'+FORK_BOILERPLATE):null,parentId:parent?.taskId??null}
   Object.defineProperty(task,'signal',{get(){return task.ctrl.signal},enumerable:false})
   task.done=new Promise(res=>{task.resolveDone=res})
+  if(approvalPending){
+   // 审批挂起也必须提供可 await 的 promise；批准或拒绝时解析到终态 task，
+   // 避免调用方 await task.promise 拿到 undefined。
+   let resolveSuspended
+   task.promise=new Promise(res=>{resolveSuspended=res})
+   task.resolveSuspended=resolveSuspended
+   approvals.set(task.answerId,{task,state:'pending'})
+   wfEvent('approval_pending',{node:description,key:task.answerId})
+   tasks.set(id,task)
+   return task
+  }
+  wfEvent('spawn',{node:description,key:key??id,derivation:task.derivation})
   tasks.set(id,task)
   const p=run(task)
   task.promise=p
@@ -246,8 +304,12 @@ export function createAgentRuntime({root,home,runWorker,now=Date.now,maxConcurre
   return task
  }
 
- function sendMessage({to,message,from='leader'}={}){
+ function sendMessage({to,message,from='leader',id=null}={}){
   if(typeof to!=='string'||!to||typeof message!=='string'||!message)throw Error('send_message 需要 to 和 message')
+  if(id){
+   if(seenMessageIds.has(id)){wfEvent('duplicate_message',{messageId:id,ignored:true});return '重复消息已忽略'}
+   seenMessageIds.add(id);wfEvent('claim',{messageId:id});wfEvent('message_commit',{messageId:id})
+  }
   if(to==='*'){
    const team=from==='leader'?'main':null,list=[...tasks.values()].filter(t=>!isTerminalTaskStatus(t.state)&&(!team||t.team===team))
    let n=0
@@ -278,7 +340,7 @@ export function createAgentRuntime({root,home,runWorker,now=Date.now,maxConcurre
  }
 
  function drainNotifications(){return notifications.splice(0)}
- function activeCount(){return [...tasks.values()].filter(t=>!isTerminalTaskStatus(t.state)).length}
+ function activeCount(){return [...tasks.values()].filter(t=>!isTerminalTaskStatus(t.state)&&!t.approvalPending).length}
  function nextNotification({signal,timeoutMs=120000}={}){
   if(signal?.aborted)return Promise.resolve(null)
   if(notifications.length)return Promise.resolve(notifications.shift())
@@ -300,7 +362,12 @@ export function createAgentRuntime({root,home,runWorker,now=Date.now,maxConcurre
  function list(){return [...tasks.values()].map(t=>({id:t.id,kind:t.kind,name:t.name,description:t.description,state:t.state,fork:t.fork,isolation:t.isolation,error:t.error,tokens:t.usage?.total_tokens??0}))}
  function get(id){return tasks.get(id)||null}
 
+ const observeOutcome=reason=>{const r=String(reason??'failed');evo?.observe({reason:r});wfEvent('observed_outcome',{reason:r});return r}
+ const evolve=()=>evo?.evolve?.()??[]
  const runtime={spawn,sendMessage,stop,get,list,drainNotifications,activeCount,nextNotification,onNotify:null,
+  answerApproval,observeOutcome,evolve,policy:()=>evo?.policy?.()??{...DEFAULT_POLICY},
+  evidence:()=>wfJournal?evidenceOf(wfJournal.entries):null,
+  readyByGraph,graphNodes:()=>[...graphNodes],terminations:()=>terminations.slice(),
   get size(){return tasks.size},tasks,isTerminalTaskStatus,FORMAT:'notification'}
  return runtime
 }

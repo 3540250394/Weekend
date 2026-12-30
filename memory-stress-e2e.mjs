@@ -108,7 +108,7 @@ class CliSession{
   throw Error(`等待「${label}」超时(${ms}ms)。尾部输出：${this.out.slice(-400)}`)
  }
  async ready(expectCount=null){
-  await this.waitFor(o=>o.includes('实时反馈面板已就绪')&&(expectCount===null||o.includes(`长期记忆：${expectCount} 条已确认`)),12000,'启动就绪横幅')
+  await this.waitFor(o=>o.includes('面板 /panel')&&(expectCount===null||o.includes(`长期记忆：${expectCount} 条已确认`)),12000,'启动就绪横幅')
  }
  send(line){this.proc.stdin.write(line+'\n')}
  async close(timeoutMs=8000){
@@ -152,7 +152,7 @@ await runCase('S01','E2E','跨进程重启记忆留存与启动自动加载','Cl
  const home=makeSandbox('s01')
  const s1=new CliSession({home})
  await s1.ready(0)
- for(const t of ['记住：以后句末带喵','以后不要输出紫蓝渐变背景','叫我老板'])s1.send(t)
+ for(const t of ['记住：以后句末带喵','以后不要输出紫蓝渐变背景','叫我伟大的加菲猫大人'])s1.send(t)
  await s1.waitFor(o=>(o.match(/已记住：/g)||[]).length>=3,10000,'3 条自动记忆入库提示')
  s1.send('今天只是一句普通闲聊不是指令')
  await sleep(300)
@@ -160,7 +160,7 @@ await runCase('S01','E2E','跨进程重启记忆留存与启动自动加载','Cl
  const s2=new CliSession({home})
  await s2.ready(3)
  s2.send('/memory status')
- await s2.waitFor(o=>o.includes('句末带喵')&&o.includes('紫蓝渐变')&&o.includes('老板'),5000,'/memory status 输出三条记忆')
+ await s2.waitFor(o=>o.includes('句末带喵')&&o.includes('紫蓝渐变')&&o.includes('伟大的加菲猫大人'),5000,'/memory status 输出三条记忆')
  const mdFiles=readdirSync(join(home,'data','memory')).filter(f=>f.endsWith('.md'))
  const mdText=mdFiles.map(f=>readFileSync(join(home,'data','memory',f),'utf8')).join('\n')
  const c2=await s2.close()
@@ -180,8 +180,8 @@ await runCase('S02','E2E','真实模型请求 system prompt 注入记忆','Claud
   await s.ready(0)
   s.send('记住：以后回答前先报编号')
   await s.waitFor(o=>o.includes('已记住：以后回答前先报编号'),8000,'第一条记忆')
-  s.send('叫我老板')
-  await s.waitFor(o=>o.includes('用户称呼：老板'),8000,'第二条记忆')
+  s.send('叫我伟大的加菲猫大人')
+  await s.waitFor(o=>o.includes('用户称呼：伟大的加菲猫大人'),8000,'第二条记忆')
   const before=mock.ollamaCalls.length
   s.send('今天天气怎么样请随便说一句')
   await s.waitFor(()=>mock.ollamaCalls.length>before,15000,'模型收到 HTTP 请求')
@@ -189,7 +189,7 @@ await runCase('S02','E2E','真实模型请求 system prompt 注入记忆','Claud
   await s.close()
   const req=mock.ollamaCalls[mock.ollamaCalls.length-1]
   const sys=(req?.messages||[]).filter(m=>m.role==='system').map(m=>m.content).join('\n')
-  const hasRule=sys.includes('以后回答前先报编号'),hasName=sys.includes('老板')
+  const hasRule=sys.includes('以后回答前先报编号'),hasName=sys.includes('伟大的加菲猫大人')
   return {pass:hasRule&&hasName,expected:'模型实际收到的 HTTP 请求 system 消息里同时包含刚记住的偏好与称呼',actual:`system 含规则=${hasRule}，含称呼=${hasName}，共发 ${mock.ollamaCalls.length} 次模型请求`,metrics:{requests:mock.ollamaCalls.length,sysChars:sys.length}}
  }finally{await mock.close()}
 })

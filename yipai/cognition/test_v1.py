@@ -190,7 +190,7 @@ def make_book(books, title, beats):
 
 
 class Base(unittest.TestCase):
-    beats = ['叶飞目前拥有100枚金币，购买装备花费25枚金币，完成任务获得40枚金币。']
+    beats = ['阿岚目前拥有100枚金币，购买装备花费25枚金币，完成任务获得40枚金币。']
 
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()
@@ -375,9 +375,9 @@ class TestB(Base):
 
 class TestC(Base):
     def bind_balance(self):
-        quotes = ['叶飞目前拥有100枚金币', '购买装备花费25枚金币', '完成任务获得40枚金币']
+        quotes = ['阿岚目前拥有100枚金币', '购买装备花费25枚金币', '完成任务获得40枚金币']
         r = self.client.call('graph_edit', {'book': self.book, 'take': self.take, 'label': '建树',
-                                            'ops': [{'op': 'add', 'beat': 0, 'quote': q, 'actor': '叶飞',
+                                            'ops': [{'op': 'add', 'beat': 0, 'quote': q, 'actor': '阿岚',
                                                      'behavior': b} for q, b in zip(quotes, ('拥有', '花费', '获得'))]})
         take = r['take']
         u = {}
@@ -404,19 +404,19 @@ class TestC(Base):
         self.assertIn('node', src[0])
 
     def test_C02_duplicate_quote_never_auto_binds(self):
-        beats = ['叶飞获得100枚金币。', '王强获得100枚金币。', '叶飞获得100枚金币。']
+        beats = ['阿岚获得100枚金币。', '王强获得100枚金币。', '阿岚获得100枚金币。']
         book = make_book(self.books, '重复引文', beats)
         take = self.client.call('checkout', {'book': book, 'number': 1, 'label': '母版'})['take']
         r = self.client.call('graph_edit', {'book': book, 'take': take, 'label': '建树', 'ops': [
-            {'op': 'add', 'beat': 0, 'quote': '叶飞获得100枚金币', 'actor': '叶飞', 'behavior': '获得'},
+            {'op': 'add', 'beat': 0, 'quote': '阿岚获得100枚金币', 'actor': '阿岚', 'behavior': '获得'},
             {'op': 'add', 'beat': 1, 'quote': '王强获得100枚金币', 'actor': '王强', 'behavior': '获得'},
-            {'op': 'add', 'beat': 2, 'quote': '叶飞获得100枚金币', 'actor': '叶飞', 'behavior': '获得'}]})
+            {'op': 'add', 'beat': 2, 'quote': '阿岚获得100枚金币', 'actor': '阿岚', 'behavior': '获得'}]})
         take = r['take']
-        chk = self.client.call('tree_rebind', {'book': book, 'take': take, 'quote': '叶飞获得100枚金币'})
+        chk = self.client.call('tree_rebind', {'book': book, 'take': take, 'quote': '阿岚获得100枚金币'})
         self.assertEqual(chk['status'], '待确认')
         self.assertGreaterEqual(len(chk['candidates']), 2)
         ins = self.client.call('cut', {'book': book, 'take': take, 'label': '插前文',
-                                       'ops': [{'op': 'insert', 'index': 0, 'text': '叶飞获得100枚金币。'}]})
+                                       'ops': [{'op': 'insert', 'index': 0, 'text': '阿岚获得100枚金币。'}]})
         # 人工确认锚点迁移到新正文（与既有验收 test_06 相同做法），再前插一个复制原句的树节点
         p = self.books / book / '剪辑台' / (ins['take'] + '.json')
         data = json.loads(p.read_text('utf8'))
@@ -425,8 +425,8 @@ class TestC(Base):
             n['beat'] += 1
         p.write_text(json.dumps(data, ensure_ascii=False), 'utf8')
         copied = self.client.call('graph_edit', {'book': book, 'take': ins['take'], 'label': '复制原句', 'ops': [
-            {'op': 'add', 'beat': 0, 'quote': '叶飞获得100枚金币', 'actor': '叶飞', 'behavior': '获得'}]})
-        chk2 = self.client.call('tree_rebind', {'book': book, 'take': copied['take'], 'quote': '叶飞获得100枚金币'})
+            {'op': 'add', 'beat': 0, 'quote': '阿岚获得100枚金币', 'actor': '阿岚', 'behavior': '获得'}]})
+        chk2 = self.client.call('tree_rebind', {'book': book, 'take': copied['take'], 'quote': '阿岚获得100枚金币'})
         self.assertEqual(chk2['status'], '待确认')
         self.assertGreaterEqual(len(chk2['candidates']), 3)
         gone = self.client.call('tree_rebind', {'book': book, 'take': copied['take'], 'quote': '不存在的句子'})
@@ -439,7 +439,7 @@ class TestC(Base):
             {'op': 'update', 'id': 0, 'actor': '叶凡'}]})
         self.assertEqual(self.cog('model_run', uid=u['余额'])['value'], 115)
         edited = self.client.call('cut', {'book': self.book, 'take': renamed['take'], 'label': '25改30', 'ops': [
-            {'op': 'replace', 'index': 0, 'text': '叶飞目前拥有100枚金币，购买装备花费30枚金币，完成任务获得40枚金币。'}]})
+            {'op': 'replace', 'index': 0, 'text': '阿岚目前拥有100枚金币，购买装备花费30枚金币，完成任务获得40枚金币。'}]})
         chk = self.client.call('tree_rebind', {'book': self.book, 'take': edited['take'], 'quote': '购买装备花费25枚金币'})
         self.assertEqual(chk['status'], '失配')
         old_src = self.cog('concept_read', uid=u['花费'])['sources']
@@ -447,9 +447,9 @@ class TestC(Base):
         self.assertTrue(self.cog('run_read', run_id=r1['run_id'])['stale'] is False, '原文未显式更新前旧结果仍对应旧定义')
         new_take = self.client.call('graph_edit', {'book': self.book, 'take': edited['take'], 'label': '重建', 'ops': [
             {'op': 'reset'},
-            {'op': 'add', 'beat': 0, 'quote': '叶飞目前拥有100枚金币', 'actor': '叶飞', 'behavior': '拥有'},
-            {'op': 'add', 'beat': 0, 'quote': '购买装备花费30枚金币', 'actor': '叶飞', 'behavior': '花费'},
-            {'op': 'add', 'beat': 0, 'quote': '完成任务获得40枚金币', 'actor': '叶飞', 'behavior': '获得'}]})['take']
+            {'op': 'add', 'beat': 0, 'quote': '阿岚目前拥有100枚金币', 'actor': '阿岚', 'behavior': '拥有'},
+            {'op': 'add', 'beat': 0, 'quote': '购买装备花费30枚金币', 'actor': '阿岚', 'behavior': '花费'},
+            {'op': 'add', 'beat': 0, 'quote': '完成任务获得40枚金币', 'actor': '阿岚', 'behavior': '获得'}]})['take']
         u['花费新版'] = self.client.call('tree_concept', {'book': self.book, 'take': new_take, 'node': 1,
                                                     'name': '花费新版', 'quote': '购买装备花费30枚金币',
                                                     'numeric': True, 'unit': '金币'})['uid']
@@ -482,7 +482,7 @@ class TestC(Base):
         book = make_book(self.books, '歧义数据', beats)
         take = self.client.call('checkout', {'book': book, 'number': 1, 'label': '母版'})['take']
         r = self.client.call('graph_edit', {'book': book, 'take': take, 'label': '建树', 'ops': [
-            {'op': 'add', 'beat': 0, 'quote': '不到100枚金币', 'actor': '叶飞', 'behavior': '拥有'}]})
+            {'op': 'add', 'beat': 0, 'quote': '不到100枚金币', 'actor': '阿岚', 'behavior': '拥有'}]})
         with self.assertRaises(ValueError):
             self.client.call('tree_concept', {'book': book, 'take': r['take'], 'node': 0,
                                               'name': '歧义金币', 'quote': '不到100枚金币', 'numeric': True})

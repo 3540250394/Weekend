@@ -40,7 +40,7 @@ def invoke(role,data,schema,images=()):
             except Exception:pass
     if not base or not model:raise ValueError('请先配置文本模型 YIPAI_BASE 和 YIPAI_MODEL')
     prompt=('' if role in ('concept','c_rules') else read('交付约束.txt'))+read('skills/'+role+'.txt')
-    if role not in ('sight','feel','polish','concept','c_rules'):prompt+=read('skills/叶飞.txt')
+    if role not in ('sight','feel','polish','concept','c_rules'):prompt+=read('skills/style.txt')
     if role=='write':prompt+=read('tools.txt')
     if role=='partner':prompt+=read('tools.txt').split('正常question空字符串；')[-1]
     if role not in ('concept','c_rules'):prompt+=focus(role,data)

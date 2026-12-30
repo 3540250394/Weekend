@@ -51,7 +51,7 @@ test('粘贴回归：非括号粘贴跨多块（后续块 0～1 个换行）不�
 
 test('粘贴回归：括号粘贴 200~ / 201~ 在任意位置跨块切断都完整折叠且一字不差',async t=>{
   const term=makeTerm();t.after(()=>closeTerm(term))
-  const body=Array.from({length:40},(_,i)=>`第${i}行 alpha β 助理 `+'x'.repeat(18)).join('\n')
+  const body=Array.from({length:40},(_,i)=>`第${i}行 alpha β 加菲猫 `+'x'.repeat(18)).join('\n')
   const full=`\x1b[200~${body}\x1b[201~`
   // 重点切在 200~ 与 201~ 内部
   for(let cut=1;cut<full.length;cut++){
