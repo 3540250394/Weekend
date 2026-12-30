@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "yipai": {
+      "command": "python",
+      "args": [
+        "-I",
+        "-X",
+        "utf8",
+        "<项目根目录绝对路径>/yipai/studio_mcp.py"
+      ],
+      "env": {
+        "YIPAI_LIBRARY": "<项目根目录绝对路径>/一拍书稿"
+      },
+      "disabled": false
+    }
+  }
+}

@@ -1,0 +1,92 @@
+// 远程通道：思考等级 + 统一流式事件状态机 + 重试 + 空闲看门狗 + 非流式降级。
+// 上层（agent-loop / studio）只接收统一的 start/block_start/delta/block_stop/message_delta/message_stop 事件。
+// WK_REASONING 默认 high；WK_MAX_TOKENS 默认 16384；WK_STREAM_IDLE_TIMEOUT_MS 默认 180000。
+import {monitor,withRetry,classifyStop,openAIFrameEvents,newStreamState,sseLines,consumeStream} from './stream.mjs'
+export function remoteChat(model,base,key,options={}){
+ const endpoint=new URL(String(base).replace(/\/+$/,'')+'/chat/completions')
+ const loopbackOk=options.allowLoopbackHttp===true&&endpoint.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(endpoint.hostname)
+ if((endpoint.protocol!=='https:'&&!loopbackOk)||endpoint.username||endpoint.password||endpoint.search||endpoint.hash||!key)throw Error('模型配置无效')
+ const effort=options.reasoningEffort??process.env.WK_REASONING??'high'
+ const maxTokens=Number(options.maxTokens??process.env.WK_MAX_TOKENS??16384)
+ const thinking={...(effort&&effort!=='off'?{reasoning_effort:effort}:{}),...(Number.isFinite(maxTokens)&&maxTokens>0?{max_tokens:maxTokens}:{})}
+ async function generate(messages,signal,onText=()=>{},req={}){
+  const onEvent=typeof req.onEvent==='function'?req.onEvent:()=>{}
+  const ctrl=new AbortController()
+  const combined=signal?AbortSignal.any([signal,ctrl.signal]):ctrl.signal
+  let response,idleFired=false
+  const mon=monitor({
+   onStall:info=>onEvent({type:'stall',...info}),
+   onIdle:info=>{
+    idleFired=true;onEvent({type:'idle',...info})
+    ctrl.abort(Object.assign(Error('流式空闲超时'),{code:'STREAM_IDLE'}))
+    Promise.resolve().then(()=>response?.body?.cancel()).catch(()=>{})
+   }
+  })
+  try{
+  const extra={...thinking,...(Number.isFinite(req.maxOutputTokens)&&req.maxOutputTokens>0?{max_tokens:req.maxOutputTokens}:{}),...(Array.isArray(req.tools)&&req.tools.length?{tools:req.tools}:{})}
+  const post=(add,stream,sig=combined)=>fetch(endpoint,{method:'POST',redirect:'error',signal:sig,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model,messages,stream,...add})})
+  const request=(add,stream,sig)=>withRetry(()=>post(add,stream,sig),{signal:sig||combined,onRetry:info=>onEvent({type:'retry',...info})})
+  response=await request(extra,true)
+  if(!response.ok){
+   let detail=''
+   try{detail=(await response.text()).slice(0,600)}catch{}
+   // 上下文超限是请求本身太大，换参数重试没用，直接带服务端原始说明识别为 CONTEXT_TOO_LONG
+   const ctxMsg=/context[_\s-]*(length|window)|prompt.{0,12}too long|too many tokens|maximum context|token.{0,16}(limit|exceed)/i.test(detail)
+   // 供应商不认 reasoning_effort / max_tokens / tools 时降级重试
+   if([400,422].includes(response.status)&&Object.keys(extra).length&&!ctxMsg){
+    response=await request({},true)
+    if(!response.ok){detail='';try{detail=(await response.text()).slice(0,600)}catch{}}
+   }
+   if(!response.ok){
+    const st=response.status
+    const clean=detail.replace(/\s+/g,' ').trim()
+    const err=Error('模型服务 HTTP '+st+(clean?'：'+clean.slice(0,240):''))
+    if(st===413||ctxMsg)err.code='CONTEXT_TOO_LONG'
+    else if(st===429||st===529)err.code='OVERLOADED'
+    err.status=st;err.detail=clean;throw err
+   }
+  }
+  let acc,fellBack=false
+  mon.arm() // 看门狗只看读流阶段
+  try{
+   const state=newStreamState()
+   async function* events(){
+    for await(const line of sseLines(response.body,{mon,signal:combined})){
+     if(line.startsWith('data:'))yield* openAIFrameEvents(line,state)
+    }
+   }
+   acc=await consumeStream(events(),{
+    onText,
+    onToolArgs:(t,v)=>onEvent({type:'tool_arg',name:t.name,preview:t.arguments.slice(0,120),delta:v}),
+    onEvent
+   })
+   if(idleFired)throw Object.assign(Error('流式空闲超时'),{code:'STREAM_IDLE'})
+   if(!acc.stopReason&&!combined.aborted)throw Error('模型断流，未完成') // EOF 但未见 finish_reason：走非流式兜底
+  }catch(e){
+   // 流断了才降级：一次性拿完整响应，不冒充流式（用户主动 abort 绝不降级重发）
+   const netDrop=e?.code==='ECONNRESET'||e?.cause?.code==='ECONNRESET'||e?.code==='UND_ERR_SOCKET'||e?.message==='terminated'
+   if(!(e.code==='STREAM_IDLE'||combined.aborted&&ctrl.signal.aborted||e.message==='模型断流，未完成'||netDrop&&!signal?.aborted))throw e
+   mon.stop();onEvent({type:'fallback',reason:e.message})
+   const r=await request({},false,signal??new AbortController().signal)
+   if(!r.ok){await r.body?.cancel();throw Error('模型服务 HTTP '+r.status)}
+   const j=await r.json(),choice=j.choices?.[0]||{},m=choice.message||{}
+   const tcs=Array.isArray(m.tool_calls)?m.tool_calls.map(t=>({id:t.id,name:t.function?.name,arguments:t.function?.arguments??''})):[]
+   if(m.content)await onText(m.content)
+   acc={text:m.content||'',thinking:'',toolCalls:tcs,usage:j.usage??null,stopReason:choice.finish_reason,messages:[]}
+   fellBack=true
+  }finally{mon.stop()}
+  const stopError=classifyStop(acc.stopReason)
+  if(stopError){
+   const err=Error(stopError);err.partial=acc.text;err.stopReason=acc.stopReason
+   if(acc.stopReason==='length'||acc.stopReason==='max_tokens')err.code='MAX_OUTPUT_TOKENS'
+   else if(acc.stopReason==='model_context_window_exceeded')err.code='CONTEXT_TOO_LONG'
+   throw err
+  }
+  if(!acc.text.trim()&&!acc.toolCalls.length)throw Error('模型断流或未返回正文')
+  generate.lastUsage=acc.usage
+  generate.lastStream={...mon.stats(),blocks:acc.messages.length,stopReason:acc.stopReason,didFallBackToNonStreaming:fellBack,toolCalls:acc.toolCalls.length}
+  return req.meta?{content:acc.text,toolCalls:acc.toolCalls.length?acc.toolCalls:null,usage:acc.usage,model}:acc.text
+  }finally{mon.stop()}
+ }
+ return Object.assign(generate,{model,nativeTools:true,remote:true,reasoningEffort:effort,maxTokens,capabilities:{stream:true,tools:true,cancel:true}})
+}

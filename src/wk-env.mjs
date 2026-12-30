@@ -1,0 +1,12 @@
+import {readFileSync} from 'node:fs'
+const lines=readFileSync(new URL('../模型.txt',import.meta.url),'utf8').replace(/^\uFEFF/,'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean)
+if(lines.length!==3&&lines.length!==4) throw Error('模型.txt 需要三行（base URL、API key、模型名），可选第四行写模型上下文窗口 tokens')
+process.env.WK_BASE_URL=lines[0].replace(/\/$/,'')
+// 可选第四行：模型真实窗口；显式 WK_WINDOW_TOKENS / WK_CONTEXT_WINDOW 优先
+if(lines[3]&&!/^\d+$/.test(lines[3]))throw Error('模型.txt 第四行必须是上下文窗口 tokens（正整数）')
+if(lines[3]&&!process.env.WK_WINDOW_TOKENS&&!process.env.WK_CONTEXT_WINDOW)process.env.WK_WINDOW_TOKENS=lines[3]
+const {remoteChat}=await import('./remote-chat.mjs')
+const {setRemote}=await import('../provider.mjs')
+setRemote(remoteChat(lines[2],process.env.WK_BASE_URL,lines[1]))
+process.env.WK_REMOTE='1'
+process.env.WK_MODEL=lines[2]

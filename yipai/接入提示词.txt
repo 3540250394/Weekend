@@ -1,0 +1,11 @@
+请将以下 MCP 服务全部作为待接入项处理：
+
+一拍综合工作室，入口 studio_mcp.py，27 个工具，待接入。思维研究工具：discover、cognition、tree_concept、tree_rebind、mechanism、tree_compare、seek_counterexample、search_report。小说写作与构思工具：synopsis、style_lab、character、rhythm、mask、graph_edit、cut、inspect_cut。工程、资料与版本管理工具：catalog、new_book、profile、brief、search、ledger、checkout、preview、publish、publish_many、restore_preview。支持 novel.json、lyrics.json、music.json、song.json、thinking.json、hermeneutics.json 六种工程模板。
+
+一拍编程画布，入口 yipai_mcp.py，22 个工具，待接入。依赖本地 8793 端口编程画布服务。能力：画布读取、清空、保存；节点添加、修改、删除；连线连接、断开；步骤添加、修改、删除、移动；执行运行、查看源码、C 代码逆向转换；函数添加、修改、删除；函数步骤添加、修改、删除、移动。
+
+一拍认知演法，入口 cognition/mcp.py，21 个工具，待接入。能力：概念创建、修改、删除、查询；概念连接与检查；模型影响分析、运行、追踪；实验分叉与实验对照；反例添加；证据绑定；历史版本恢复；测试回放。主服务 cognition 已集成 21 项内核操作中的 20 项，存在重叠。
+
+象工作室，入口 xiang/studio/app.py，需以 --mcp 参数启动，4 个工具，待接入。工具：samples、inspect、apply、output。
+
+接入时需验证编程画布 8793 端口实际执行链路，并实测象工作室四个工具。

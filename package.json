@@ -1,0 +1,24 @@
+{
+  "name": "weekend",
+  "version": "1.2.0",
+  "description": "本地优先的终端 AI Agent 运行时：会话与上下文分层、工具执行、持久记忆与自动捕获、访问控制，附带「一拍」小说/漫画创作工作台与协议驱动的 Vue 渲染画布。",
+  "license": "MIT",
+  "private": false,
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/launch.mjs",
+    "local": "python -I -X utf8 local.py",
+    "test": "node --test",
+    "vue": "node yipai/vue.mjs",
+    "test:memory": "node hy-memory-e2e.mjs && node memory-stress-e2e.mjs"
+  },
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.78.0",
+    "esbuild": "^0.28.1",
+    "markdansi": "^0.4.0",
+    "node-pty": "^1.1.0",
+    "vue": "^3.5.47"
+  }
+}

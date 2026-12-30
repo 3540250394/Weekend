@@ -1,0 +1,78 @@
+{
+  "id": "lyrics",
+  "name": "歌词",
+  "labels": {
+    "book": "歌曲",
+    "chapter": "段落",
+    "beat": "歌词句"
+  },
+  "sections": [
+    "前奏",
+    "主歌A",
+    "主歌B",
+    "预副歌",
+    "副歌",
+    "桥段",
+    "尾声"
+  ],
+  "layers": {
+    "image": {
+      "name": "意象",
+      "type": "string"
+    },
+    "emotion": {
+      "name": "情绪",
+      "type": "string"
+    },
+    "subtext": {
+      "type": "string"
+    },
+    "rhyme": {
+      "type": "string"
+    },
+    "syllables": {
+      "type": "integer"
+    },
+    "hook": {
+      "type": "boolean"
+    },
+    "stress": {
+      "type": "array"
+    },
+    "breath": {
+      "type": "array"
+    }
+  },
+  "edges": [
+    "承接",
+    "反问",
+    "对比",
+    "递进",
+    "重复",
+    "呼应",
+    "转折",
+    "留白"
+  ],
+  "version": 1,
+  "ledgers": {
+    "创作主题": [
+      "主题",
+      "情绪",
+      "意象"
+    ],
+    "段落编排": [
+      "段落",
+      "作用",
+      "衔接"
+    ],
+    "修改记录": [
+      "版本",
+      "理由"
+    ],
+    "唱词": [
+      "歌词",
+      "韵脚",
+      "换气"
+    ]
+  }
+}

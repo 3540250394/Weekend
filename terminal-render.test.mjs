@@ -1,0 +1,348 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {PassThrough} from 'node:stream'
+import stringWidth from 'string-width'
+import {Terminal,displayWidth} from './terminal.mjs'
+
+const sleep=ms=>new Promise(r=>setTimeout(r,ms))
+const stripSgr=s=>String(s).replace(/\x1b\[[0-9;]*m/g,'')
+
+// 轻量终端屏幕模拟器：处理光标绝对定位 / 清屏 / 行内擦除 / 自动折行与滚屏，用于复现主屏与动态区串行
+function makeScreen(cols,rows){
+  let width=cols,height=rows
+  let grid=Array.from({length:height},()=>[])
+  const scroll=[]
+  let r=0,c=0
+  const rowStr=row=>row.map(x=>x===''?'':x).join('').replace(/\s+$/,'')
+  function scrollUp(n=1){for(let k=0;k<n;k++){scroll.push(grid.shift()||[]);grid.push([])}}
+  function parse(s){
+    let i=0
+    while(i<s.length){
+      const ch=s[i]
+      if(ch==='\x1b'){
+        const m=/^\x1b\[([0-9;?]*)([A-Za-z~])/.exec(s.slice(i))
+        if(m){
+          const [all,p,fin]=m;i+=all.length
+          const ps=p.split(';').map(x=>x===''?null:Number(x))
+          if(fin==='H'||fin==='f'){r=Math.max(0,(ps[0]??1)-1);c=Math.max(0,(ps[1]??1)-1)}
+          else if(fin==='J'){
+            const mode=ps[0]??0
+            if(mode===2||mode===3){for(let y=0;y<height;y++)grid[y]=[]}
+            else if(mode===0){grid[r]=grid[r].slice(0,c);for(let y=r+1;y<height;y++)grid[y]=[]}
+          }else if(fin==='K'){
+            const mode=ps[0]??0
+            if(mode===0)grid[r]=grid[r].slice(0,c)
+            else if(mode===2)grid[r]=[]
+          }
+          continue
+        }
+        const osc=/^\x1b\][^\x07\x1b]*(\x07|\x1b\\)/.exec(s.slice(i))
+        if(osc){i+=osc[0].length;continue}
+        i++;continue
+      }
+      if(ch==='\r'){c=0;i++;continue}
+      if(ch==='\n'){r++;if(r>=height){scrollUp(1);r=height-1}i++;continue}
+      const cp=s.codePointAt(i)
+      const str=String.fromCodePoint(cp);i+=str.length
+      const w=stringWidth(str)
+      if(w===0){grid[r][c]=(grid[r][c]||'')+str;continue}
+      if(c+w>width){c=0;r++;if(r>=height){scrollUp(1);r=height-1}}
+      if(!grid[r])grid[r]=[]
+      if(w===2){grid[r][c]=str;grid[r][c+1]='';c+=2}
+      else{grid[r][c]=str;c+=1}
+    }
+  }
+  const out={isTTY:true,get columns(){return width},get rows(){return height},on(){},write(s){parse(String(s));return true},writableNeedDrain:false}
+  return {
+    out,
+    clearScroll(){scroll.length=0},
+    setSize(w,h){width=w;height=h;grid=Array.from({length:height},()=>[]);r=0;c=0},
+    scroll,
+    get grid(){return grid},
+    all(){return [...scroll.map(rowStr),...grid.map(rowStr)]}
+  }
+}
+
+function makeTerm(screen,prompt='私聊 > '){
+  const input=new PassThrough()
+  input.isTTY=true;input.setRawMode=()=>input
+  const term=new Terminal({input,output:screen.out,prompt})
+  term.start()
+  return {term,input,close(){try{term.close()}catch{};input.destroy()}}
+}
+
+const TABLE_MD=[
+  '老板，先把审美坐标立起来喵。',
+  '',
+  '| 审美维度 | 目标程度（满分10） |',
+  '|---|---:|',
+  '| 豪迈 | 9 |',
+  '| 精气神 | 10 |',
+  '| 节奏感 | 9 |',
+  '| 传唱性 | 10 |',
+  '',
+  '| 参考作品或音乐传统 | 重点研究 | 不需要照搬的部分 |',
+  '|---|---|---|',
+  '| 《中国人民解放军军歌》 | 整齐步伐、集体力量、军旅动员感 | 持续的战斗动员感 |',
+  '| 川江号子 | 一领众和、劳动节奏 | 苦难与沉重感 |',
+  '',
+  '把原谱按小节拆开看：',
+  '',
+  '```text',
+  '1 Q: 0 - - - | 0 - - - | 0 - - - | 0 6,,,#. 1,,/ 2,, |',
+  '2 4,,/ 2,,# - 2,,// 4,,/. | 4,, 2,, - 5,, | 5,, 4,, - 2,, | 2,, 5,, - 2,,/ 5,,/ |',
+  '┌──────┬────────────────────┬──────────┐',
+  '│ 句   │ 节奏               │ 作用     │',
+  '└──────┴────────────────────┴──────────┘',
+  '```',
+  '',
+  '- 第一层：第一声必须先把人叫住喵。',
+  '- 第二层：长音还没有结束，脚步就已经起来喵。'
+].join('\n')
+
+const squash=s=>s.replace(/\s/g,'')
+// 表格单元格折行后原文会被列边框隔开，核对内容存在性时连框线一起去掉
+const unboxed=s=>s.replace(/[\s│┌┬┐├┼┤└┴┘─]/g,'')
+
+test('渲染修复：```text 代码块不再套 [text] 框/行号，长行折行保全文且不超列宽',async t=>{
+  const screen=makeScreen(88,30),{term,close}=makeTerm(screen);t.after(close)
+  const out=term._formatMessage('● 助理\n'+TABLE_MD)
+  const plain=out.map(stripSgr)
+  assert.ok(!plain.join('\n').includes('[text]'),'不得再出现 markdansi 代码框的 [text] 语言标签')
+  assert.ok(!/^  \d+ 2 4,,/.test(plain.join('\n')),'不得叠加额外代码行号')
+  for(const l of plain)assert.ok(displayWidth(l)<=term.cols,`行宽 ${displayWidth(l)} 超过 ${term.cols}: ${JSON.stringify(l)}`)
+  const all=squash(plain.join('\n'))
+  for(const needle of [
+    '1 Q: 0 - - - | 0 - - - | 0 - - - | 0 6,,,#. 1,,/ 2,, |',
+    '2 4,,/ 2,,# - 2,,// 4,,/. | 4,, 2,, - 5,, | 5,, 4,, - 2,, | 2,, 5,, - 2,,/ 5,,/ |',
+    '│ 句   │ 节奏               │ 作用     │',
+    '《中国人民解放军军歌》','整齐步伐、集体力量、军旅动员感','持续的战斗动员感',
+    '川江号子','一领众和、劳动节奏','苦难与沉重感'
+  ])assert.ok(all.includes(squash(needle)),`渲染结果丢失内容：${needle}`)
+  assert.ok(!plain.join('\n').includes('…'),'内容未超空间时不得用省略号截断')
+})
+
+test('渲染修复：窄屏表格折行不截字、边框等宽对齐、每行不超列宽',async t=>{
+  for(const cols of [64,80,110]){
+    const screen=makeScreen(cols,32),{term,close}=makeTerm(screen)
+    const out=term._formatMessage('● 助理\n'+TABLE_MD).map(stripSgr)
+    for(const l of out)assert.ok(displayWidth(l)<=term.cols,`cols=${cols} 行宽 ${displayWidth(l)} 超限: ${l}`)
+    const joined=unboxed(out.join('\n'))
+    // 单元格会按列宽在任意字间断行，按字符集合核对无丢字（逐字存在）并核对未被省略号截断
+    for(const phrase of ['《中国人民解放军军歌》','整齐步伐、集体力量、军旅动员感','持续的战斗动员感','川江号子','一领众和、劳动节奏','苦难与沉重感','审美维度','传唱性']){
+      for(const ch of phrase)assert.ok(joined.includes(ch),`cols=${cols} 丢字：${ch}（来自 ${phrase}）`)
+    }
+    // 同一张表的顶边、行、分隔边、底边宽度必须一致（不同表/代码块之间各自独立）
+    let tables=0
+    for(let i=0;i<out.length;i++){
+      if(!/^  ┌/.test(out[i]))continue
+      tables++
+      const w=displayWidth(out[i]),group=[]
+      for(let j=i;j<out.length;j++){
+        if(/^  [┌├│└]/.test(out[j]))group.push(displayWidth(out[j]))
+        if(/^  └/.test(out[j]))break
+      }
+      assert.ok(group.length>=3,`cols=${cols} 第 ${tables} 张表未渲染完整`)
+      assert.ok(group.every(x=>x===w),`cols=${cols} 第 ${tables} 张表边框/行宽不一致：${group}`)
+    }
+    assert.ok(tables>=2,`cols=${cols} 应渲染出两张表`)
+    close()
+  }
+})
+
+test('渲染修复：流式预览只显示原文尾部不渲染半截 Markdown，定稿才完整渲染一次',async t=>{
+  const screen=makeScreen(88,30),{term,close}=makeTerm(screen);t.after(close)
+  const k='task:job-render'
+  // 分多段流式送半截表格/代码块
+  const chunks=[]
+  for(let i=0;i<TABLE_MD.length;i+=24)chunks.push(TABLE_MD.slice(i,i+24))
+  for(const c of chunks)term.stream('私聊','助理',c,k)
+  await sleep(40)
+  const mid=screen.all().join('\n')
+  assert.ok(!mid.includes('[text]'),'流式预览不得出现半截代码框标签')
+  assert.ok(!mid.includes('│ 审美维度 │'),'流式阶段未定稿前不得渲染半成品 Markdown 表格')
+  assert.ok(mid.includes('```text')||mid.includes('把原谱按小节拆开看'),'预览应展示原文尾部')
+  // 正式消息定稿
+  term.resetStreams()
+  term.message('\n● 助理\n'+TABLE_MD,{ai:true})
+  await sleep(30)
+  const fin=screen.all()
+  assert.equal(fin.filter(l=>l.trim()==='● 助理').length,1,'正式定稿只出现一个块头')
+  assert.ok(fin.some(l=>l.includes('│ 审美维度 │')),'定稿后应出现完整渲染的表格')
+  assert.ok(!fin.join('\n').includes('[text]'))
+  for(const l of fin)assert.ok(displayWidth(l)<=term.cols,`上屏行超宽：${displayWidth(l)} ${JSON.stringify(l)}`)
+  close()
+})
+
+test('渲染修复：窗口变窄/变宽时历史消息按新宽度整体重排，动态区不再覆盖进表格行',async t=>{
+  const screen=makeScreen(110,30),{term,close}=makeTerm(screen);t.after(close)
+  term.message('\n❯ 帮我分析这首歌的乐谱和气质')
+  term.message('\n● 助理\n'+TABLE_MD,{ai:true})
+  await sleep(20)
+  // 窄屏：Windows Terminal 会对旧行自动重折，旧实现 committedRows 失真导致输入栏覆盖表格
+  screen.setSize(64,30);screen.clearScroll()
+  term.resize(64,30)
+  await sleep(30)
+  const narrow=screen.all()
+  for(const l of narrow)assert.ok(displayWidth(l)<=63,`窄屏重排后行超宽 ${displayWidth(l)}: ${JSON.stringify(l)}`)
+  const narrowText=unboxed(narrow.join('\n'))
+  for(const needle of ['第一层：第一声必须先把人叫住喵。','第二层：长音还没有结束，脚步就已经起来喵。'])assert.ok(narrowText.includes(unboxed(needle)),`窄屏重排丢内容：${needle}`)
+  for(const phrase of ['《中国人民解放军军歌》','整齐步伐、集体力量、军旅动员感','苦难与沉重感']){
+    for(const ch of phrase)assert.ok(narrowText.includes(ch),`窄屏重排丢字：${ch}（来自 ${phrase}）`)
+  }
+  const badOverlap=narrow.filter(l=>/│.*找功能|│.*@ 找人|│.*# 找群/.test(l))
+  assert.equal(badOverlap.length,0,`输入栏不得覆盖进表格行：${JSON.stringify(badOverlap)}`)
+  assert.equal(narrow.filter(l=>l.trim()==='● 助理').length,1,'重排后块头只能有一个')
+  // 宽屏：重新排版成更宽的表格，而不是沿用窄屏折行
+  screen.setSize(120,32);screen.clearScroll()
+  term.resize(120,32)
+  await sleep(30)
+  const wide=screen.all()
+  for(const l of wide)assert.ok(displayWidth(l)<=119)
+  const wideTable=wide.filter(l=>/^  [┌│├└]/.test(l))
+  assert.ok(wideTable.some(l=>displayWidth(l)>70),'宽屏重排后表格应展开到更宽，而非保留窄屏折行')
+  assert.equal(wide.filter(l=>l.trim()==='● 助理').length,1)
+  assert.ok(screen.out.write&&true)
+  // 重排必须清 scrollback，防止旧宽度残影留下
+  assert.ok(!wide.join('\n').includes('[text]'))
+  close()
+})
+
+test('渲染修复：node-pty 真实进程长 Markdown 回复 + 窗口缩放重排（无 [text]、无输入栏混入表格行）',async t=>{
+  const {createRequire}=await import('node:module')
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs')
+  const {tmpdir}=await import('node:os')
+  const path=await import('node:path')
+  const require=createRequire(import.meta.url)
+  const pty=require('node-pty')
+  const project=process.cwd()
+  const ws=mkdtempSync(path.join(tmpdir(),'wk-rd-ws-')),home=mkdtempSync(path.join(tmpdir(),'wk-rd-home-'))
+  const feishuCfg=path.join(home,'feishu.json')
+  writeFileSync(feishuCfg,JSON.stringify({enabled:false}))
+  writeFileSync(path.join(home,'mcp.json'),JSON.stringify({mcpServers:{}}))
+  const reply=[
+    '先看审美坐标喵。','',
+    '| 审美维度 | 目标程度（满分10） |','|---|---:|','| 豪迈 | 9 |','| 精气神 | 10 |','',
+    '| 参考作品或音乐传统 | 重点研究 | 不需要照搬的部分 |','|---|---|---|',
+    '| 《中国人民解放军军歌》 | 整齐步伐、集体力量、军旅动员感 | 持续的战斗动员感 |',
+    '| 川江号子 | 一领众和、劳动节奏 | 苦难与沉重感 |','',
+    '```text','1 Q: 0 - - - | 0 - - - | 0 - - - | 0 6,,,#. 1,,/ 2,, |',
+    '┌──────┬────────────────────┬──────────┐','│ 句   │ 节奏               │ 作用     │','└──────┴────────────────────┴──────────┘','```','',
+    '- 第一层：第一声必须先把人叫住喵。','- 第二层：长音还没有结束，脚步就已经起来喵。','MARK_LONG_REPLY_DONE'
+  ].join('\n')
+  const wrapper=path.join(home,'wrapper.mjs')
+  writeFileSync(wrapper,`
+import {pathToFileURL} from 'node:url'
+import path from 'node:path'
+const project=process.env.WK_TEST_PROJECT
+const {setRemote}=await import(pathToFileURL(path.join(project,'provider.mjs')).href)
+process.chdir(process.env.WK_TEST_WS)
+const sleep=ms=>new Promise(r=>setTimeout(r,ms))
+const full=JSON.parse(process.env.WK_TEST_REPLY)
+const fn=async(messages,signal,onText,req={})=>{
+  signal?.throwIfAborted?.()
+  if(onText)for(let i=0;i<full.length;i+=23){onText(full.slice(i,i+23));await sleep(3)}
+  return req.meta?{content:full,toolCalls:null,usage:{prompt_tokens:10,completion_tokens:20,total_tokens:30}}:full
+}
+fn.model='mock-model';fn.nativeTools=true;fn.lastUsage=null
+setRemote(fn)
+await import(pathToFileURL(path.join(project,'main.mjs')).href)
+`)
+  const env={...process.env,WK_HOME:home,WK_MODEL:'mock-model',WK_SKIP_MCP:'1',WK_FEISHU_CONFIG:feishuCfg,WK_TEST_PROJECT:project,WK_TEST_WS:ws,WK_TEST_REPLY:JSON.stringify(reply),WK_RULES_DIR:path.join(home,'rules'),WK_MAX_ROUNDS:'4',TERM:'xterm-color'}
+  delete env.NO_COLOR
+  const proc=pty.spawn(process.execPath,[wrapper],{name:'xterm-256color',cols:100,rows:32,cwd:ws,env})
+  let raw='',exited=null
+  proc.onData(d=>{raw+=d})
+  proc.onExit(e=>{exited=e})
+  const cleaned=()=>raw.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g,'').replace(/\x1b\][^\x07]*(\x07|\x1b\\)/g,'').replace(/\r/g,'')
+  const waitFor=async(fn,ms,label)=>{
+    const t0=Date.now()
+    while(Date.now()-t0<ms){if(fn())return;await sleep(50)}
+    throw Error('timeout '+label)
+  }
+  t.after(()=>{try{proc.kill()}catch{};try{rmSync(ws,{recursive:true,force:true})}catch{};try{rmSync(home,{recursive:true,force:true})}catch{}})
+  await waitFor(()=>cleaned().includes('我醒了'),20000,'welcome')
+  proc.write('帮我分析这首歌的乐谱和气质\r')
+  // 等最终 Markdown 表格真的渲染上屏（流式原文预览里是竖线表格，不算）
+  // 等定稿的全角表格行；旧条件里混了半角 `|`，那是拼接怪行的产物，渲染修好后永远等不到
+  await waitFor(()=>cleaned().includes('│ 审美维度 │')&&cleaned().includes('│ 《中国人民解放军军歌》'),30000,'rendered table')
+  const before=cleaned()
+  assert.ok(!before.includes('[text]'),'真实 PTY 定稿也不得出现 [text] 代码框标签')
+  assert.ok(before.includes('│ 句   │ 节奏               │ 作用     │'),'代码块里的 ASCII 表格应完整保留')
+  // 缩窄窗口：触发 3J 清屏重放，表格按新宽度折行
+  const mark=raw.length
+  proc.resize(64,28)
+  await waitFor(()=>raw.slice(mark).includes('\x1b[3J')&&cleaned().slice(-4000).includes('军军歌》'),10000,'narrow reflow')
+  const after=cleaned().slice(-2500)
+  assert.ok(after.includes('│ 《中国人民解放'),'窄屏重排后表格应按新宽度折行')
+  assert.ok(!after.includes('[text]'))
+  assert.equal(after.split(/\r?\n/).filter(l=>/│.*找功能|│.*@ 找人|│.*# 找群/.test(l)).length,0,'窄屏重排后输入栏不得混进表格行')
+  proc.write('/quit\r')
+  await waitFor(()=>exited,10000,'quit')
+  assert.equal(exited?.exitCode,0)
+})
+
+test('渲染修复：历史记录在宽度变化时清屏清 scrollback 并重放全部消息（含欢迎语/状态行）',async t=>{
+  const screen=makeScreen(90,24),{term,close}=makeTerm(screen);t.after(close)
+  term.printLines(['  /\\_/\\  Weekend 欢迎喵'])
+  term.message('\n❯ 用户提问')
+  term.message('\n● 助理\n  第一条回复 **加粗** 内容喵')
+  term.message('  └ 状态行保持原样')
+  await sleep(10)
+  // 捕获 resize 重排写出的原始字节，确认有 3J 清 scrollback
+  let bytes=''
+  const ow=term._write.bind(term)
+  term._write=s=>{bytes+=s;return ow(s)}
+  screen.setSize(60,24);screen.clearScroll()
+  term.resize(60,24)
+  await sleep(20)
+  assert.ok(bytes.includes('\x1b[3J'),'重排应先清 scrollback')
+  const all=screen.all().join('\n')
+  assert.ok(all.includes('Weekend 欢迎喵'))
+  assert.ok(all.includes('❯ 用户提问'))
+  assert.ok(all.includes('第一条回复'))
+  assert.ok(all.includes('状态行保持原样'))
+  assert.equal(all.split('● 助理').length-1,1)
+  close()
+})
+
+// ── HUD 计时口径：阶段耗时 / 工具执行不算模型停顿 / 估算标注 ──
+function hudTerm(){
+ const input=new PassThrough(),output=new PassThrough()
+ input.isTTY=true;input.setRawMode=()=>input
+ output.isTTY=true;output.columns=100;output.rows=24
+ const term=new Terminal({input,output,prompt:'私聊 > '})
+ return {term,close:()=>{try{term.close()}catch{};input.destroy();output.destroy()}}
+}
+
+test('HUD：整任务时长不再冒充思考时长，阶段耗时与总时长分开显示',()=>{
+ const {term,close}=hudTerm()
+ try{
+  const t0=Date.now()
+  term.setRunStats({active:true,startedAt:t0-111000,tokens:74,estimated:true,streaming:false})
+  term._stageAt=t0-12000
+  const h=stripSgr(term._runStatusLines().join('\n'))
+  assert.ok(h.includes('12s'),'阶段耗时 12s 上屏')
+  assert.ok(h.includes('共 1m 51s'),'整任务时长单独标成「共」')
+  assert.ok(h.includes('已用 ~74 tokens·流式估算'),'估算口径要标注，别让人以为 74 是总消耗')
+  assert.ok(!h.includes('思考中…（1m 51s'),'不能把整任务时长挂在思考中后面')
+ }finally{close()}
+})
+
+test('HUD：工具执行十几秒不误报为模型停顿，真停顿才报',()=>{
+ const {term,close}=hudTerm()
+ try{
+  term.setRunStats({active:true,startedAt:Date.now(),tokens:100,estimated:true,streaming:true})
+  // 工具开始：activity 变化即阶段切换，同时刷新最近进展时刻
+  term.setRunStats({active:true,tokens:100,estimated:true,streaming:false,activity:'exec_command'})
+  term._lastStreamAt=Date.now()-15000 // 模拟工具执行了 15 秒
+  term.setRunStats({active:true,tokens:100,estimated:true,streaming:false,activity:''})
+  const h=stripSgr(term._runStatusLines().join('\n'))
+  assert.ok(!h.includes('停顿'),'工具刚跑完不算模型卡住')
+  assert.ok(!h.includes('等模型响应'))
+  // 确实在等模型：无工具、无流、进展时刻回拨 15 秒
+  term._lastStreamAt=Date.now()-15000
+  const h2=stripSgr(term._runStatusLines().join('\n'))
+  assert.ok(h2.includes('等模型响应')&&h2.includes('停顿 15s'),'真停顿仍要报')
+ }finally{close()}
+})

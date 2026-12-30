@@ -1,0 +1,373 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>一拍 · 故事剪辑台</title>
+<link rel="stylesheet" href="yipai.css">
+<header><b><i>拍</i>一拍</b><button id="home" hidden>书库</button><small id="status"></small><button id="undo">↶ 撤销</button><button id="preview" class="dark">读一遍</button></header>
+<main><section id="shelf" hidden><div class="tools"><h1 id="shelftitle">我的书架</h1><a id="canvasLink" href="/canvas" target="_blank" rel="noopener">编程画布 ↗</a><button id="create" class="dark end">＋ 新书</button></div><div id="cards"></div><div class="tools" id="shelfActions"></div></section><div id="book" hidden><button id="prev">‹</button><button id="page">第 1 章</button><button id="next">›</button><small id="disk">本地书稿</small></div><section><svg viewBox="0 0 320 140" aria-hidden="true"><circle cx="230" cy="50" r="26" fill="#ee9269"/><path fill="#bfd2c4" d="M0 140L90 88 120 99 183 39 239 96 294 52 320 73V140"/><path fill="#89aa9c" d="M40 140L148 92 166 99 265 61 320 107V140"/><path fill="#45786b" d="M125 140L218 105 243 110 320 79V140"/><path stroke="#375e54" fill="none" d="M126 40q5 0 8 4q3-6 9-6M149 28q5 0 7 3q3-5 8-5"/></svg><input id="title" aria-label="故事标题"><small id="hint"></small></section><div id="guide" hidden><span id="step"></span><button id="polish">正文精修</button><button id="formOpen">随心构思</button></div><details id="source" open><summary>本章骨架</summary><textarea rows="4" id="seed" placeholder="写梗概，或粘贴完整章节后点「逆向拆章」…"></textarea><div id="pics"></div><input type="file" id="files" hidden multiple accept="image/png,image/jpeg,image/webp"><div class="tools"><button id="add">＋ 放漫画</button><button id="outline" class="dark end">✦ AI 构思整章</button></div><small id="policy">○ 整理直接做　◐ 补写可撤回　● 主线由你定</small><button id="reverse">✦ 逆向拆章</button><button id="manual">自己定主线</button><div id="proposal" hidden><textarea id="plan" rows="7" aria-label="全章构思，每行一拍"></textarea><button id="accept" class="dark">确认这版骨架，进入剪辑</button></div></details><div id="meter" hidden><small id="total"></small>　<label>目标 <input type="number" min="100" max="20000" id="goal" placeholder="不限"> 字 ±5%</label></div><button id="compose" hidden>✦ 按骨架写成小说</button><div id="treeBar" hidden><button id="treeBtn">✦ 深拆成树</button><small id="treeInfo"></small></div><div id="branches" hidden></div><article></article></main>
+<dialog><h3>这件事由你定</h3><p id="question"></p><div id="changes"></div><form method="dialog"><button value="no">先不动</button><button value="yes" class="dark">采用改动</button></form></dialog><div id="notice" role="status"></div><aside id="partner" hidden><div class="tools"><strong>一拍 · 创作搭档</strong><button class="end" id="collapse">收起</button></div><div id="messages" aria-live="polite"></div></aside><footer><button id="talk">搭档</button><textarea rows="2" id="draft" placeholder="聊想法、预演、改稿，直接说…"></textarea><button id="start" class="dark">发送</button></footer>
+<script>
+const $=s=>document.querySelector(s), article=$('article'),key='yipai.chapter.v2';
+let doc={title:'未命名章节',seed:'',images:[],beats:[]},historyStack=[],active=-1,reading=false,book='';
+try{const saved=JSON.parse(localStorage.getItem(key));if(saved)doc=saved}catch{}
+// 后端接入点：修改后触发 storychange，detail 为 {title,beats:[{text,...}]}；载入调用 story.load(data)。
+let revision=0;function save(){revision++;tally();if(doc.tree&&!matchesTree())paintTree();try{localStorage.setItem(key+(book?'.'+book:''),JSON.stringify(doc));$('#status').textContent='本机已存'}catch{$('#status').textContent='未保存'}window.dispatchEvent(new CustomEvent('storychange',{detail:structuredClone(doc)}))}
+function mark(){historyStack.push(structuredClone(doc));if(historyStack.length>80)historyStack.shift();$('#undo').disabled=false}
+function change(fn,next=-1){mark();fn();active=next;save();render()}
+window.story={get:()=>structuredClone(doc),load(data){if(typeof data?.title!=='string'||!Array.isArray(data.beats)||!data.beats.every(b=>typeof b?.text==='string'))throw Error('故事格式不符');change(()=>doc={seed:"",images:[],spine:data.beats.map(b=>b.text).join("\n"),...structuredClone(data)})}};
+function bind(el,obj,k){el.value=obj[k];let fresh=true;el.onfocus=()=>fresh=true;el.oninput=()=>{if(fresh)mark();fresh=false;obj[k]=el.value;save()}}
+function button(parent,text,fn,cls=''){const b=document.createElement('button');b.textContent=text;b.className=cls;b.onclick=fn;parent.append(b);return b}
+function insert(i,text=''){change(()=>doc.beats.splice(i,0,{text}),text?-1:i)}
+function matchesTree(){return ['source','nodes','edges','routes'].every(k=>Array.isArray(doc.tree?.[k]))&&doc.tree.source.length===doc.beats.length&&doc.beats.every((b,i)=>b.text===doc.tree.source[i])}
+function paintTree(){
+ $('#treeBar').hidden=!doc.spine||reading;$('#branches').hidden=true;
+ const t=doc.tree,ok=matchesTree();$('#treeBtn').textContent=ok?'打开关系树':t?'✦ 重新深拆':'✦ 深拆成树';
+ $('#treeInfo').textContent=ok?`${t.nodes.length} 个行为 · ${t.edges.length} 条关系 · ${t.routes.length} 种试演`:t?'正文已变 · 旧关系待复核':'看人物、前因和不同走向';
+}
+function depends(t,id){const set=new Set([id]);for(const e of [...t.edges].sort((a,b)=>a.source-b.source))if(e.dependent&&set.has(e.source))set.add(e.target);set.delete(id);return [...set]}
+function focusNode(id){
+ if(!matchesTree()||reading)return;
+ const t=doc.tree,n=t.nodes[id],root=$('#branches');root.hidden=false;root.replaceChildren();
+ const line=(tag,text,parent=root)=>{const x=document.createElement(tag);x.textContent=text;parent.append(x);return x};
+ const head=line('div','');head.className='tools';button(head,'‹',()=>focusNode(id-1)).disabled=id===0;line('small',`第 ${n.beat+1} 拍 · 行为 ${id+1} / ${t.nodes.length}`,head);button(head,'›',()=>focusNode(id+1)).disabled=id===t.nodes.length-1;
+ button(head,'回正文',()=>{root.hidden=true;article.children[n.beat*2+1]?.scrollIntoView({block:'center'})},'end');
+ line('h3',n.actor+' · '+n.behavior+(n.target?' → '+n.target:''));line('blockquote',n.quote);
+ const path=line('div','');path.className='path';
+ for(const [label,k] of [['他怎么看','lens'],['当下体验','experience'],['心里冒话','unspoken']])if(n.mind[k])line('p',label+'（推测） · '+n.mind[k],path);
+ for(const e of t.edges.filter(e=>e.target===id||e.source===id)){
+ const back=e.target===id,other=t.nodes[back?e.source:e.target];const block=line('div','',path);
+ button(block,`${back?'↖ 接住':'↳ 牵动'} 第 ${other.beat+1} 拍 · ${other.actor} / ${other.behavior} · ${e.kind}`,()=>focusNode(other.id),'twig').title=other.quote;
+ line('p',e.basis+(e.cost?'　代价：'+e.cost:''),block)}
+ const impact=depends(t,id).map(i=>t.nodes[i]);if(impact.length)line('small','若拿掉这一处，须复核：'+impact.map(x=>`第${x.beat+1}拍·${x.behavior}`).join('、'));
+ const local=t.routes.filter(r=>r.id===id);line('h4',local.length?'换个演法 · 点开对照':'去看其他节点的试演');
+ if(!local.length){for(const i of new Set(t.routes.map(r=>r.id)))button(root,t.nodes[i].behavior+' →',()=>focusNode(i),'twig')}
+ for(const r of local){const d=line('details','');line('summary',r.label,d);line('small','假设：'+r.premise,d);line('blockquote',r.scene,d);line('p','后文影响：'+r.impact,d);
+ button(d,'对照原稿',async()=>{if(busy||!matchesTree())return;const v=revision;
+ const diff=[{index:n.beat,tool:'replace',before:t.source[n.beat],after:r.after}];
+ if(!await ask(r.impact+' · 仅替换这一拍，旧树将标记待复核。',diff,r.label)||v!==revision)return;
+ change(()=>{doc.beats[n.beat].text=r.after;doc.diff=diff;doc.chosenRoute={label:r.label,premise:r.premise,impact:r.impact}});
+ article.children[n.beat*2+1]?.scrollIntoView({block:'center'})},'dark')}
+ root.scrollIntoView({block:'start'})
+}
+async function deepTree(){
+ if(busy||reading||!doc.spine)return;
+ if(matchesTree())return focusNode(doc.tree.routes[0]?.id??0);
+ const v=revision;busy=true;const b=$('#treeBtn');b.disabled=true;
+ try{
+ if(!await ask('发送当前正文与风味样句，依次拆行为、并行分析人物与关系、再试演。共 4 次模型调用，可能计费。原文不会自动改动。',[],'深拆整章？'))return;
+ b.textContent='拆行为 · 连关系 · 试演中…';const tree=await request({action:'tree',beats:doc.beats.map(x=>x.text)});
+ if(v!==revision||reading)return note('稿件已变，未套用旧结果');
+ change(()=>doc.tree=tree);focusNode(tree.routes[0].id)
+ }catch(e){note(e.message)}finally{busy=false;b.disabled=false;b.textContent=matchesTree()?'打开关系树':'✦ 深拆成树'}
+}
+$('#treeBtn').onclick=deepTree;
+function render(){sync();paintTree();const a=doc.beats;article.replaceChildren();bind($('#title'),doc,'title');$('#undo').disabled=!historyStack.length||reading;$('#title').readOnly=reading;document.body.classList.toggle('reading',reading);$('#preview').textContent=reading?'继续剪':'读一遍';$('#hint').textContent=reading?`${a.length} 拍`:`${a.length} 拍　点句子改写，点 ＋ 插一拍`;
+if(!doc.spine){$('#hint').textContent='漫画或梗概，任选一种';return}if(reading){const p=document.createElement('div');p.id='read';p.textContent=a.map(visibleText).filter(Boolean).join('\n\n');article.append(p);return}
+for(let i=0;i<=a.length;i++){
+const plus=button(article,'＋',()=>insert(i),'gap');plus.setAttribute('aria-label',`在第${i+1}拍位置插入`);if(i===a.length)break;
+if(i!==active){if(matchesTree()){
+ const group=document.createElement('div');group.className='beatGroup';article.append(group);
+ const row=button(group,a[i].text||'写这一拍…',()=>{active=i;render()},'beat');row.dataset.n=String(i+1).padStart(2,'0');
+ for(const n of doc.tree.nodes.filter(n=>n.beat===i))button(group,n.actor+' · '+n.behavior,()=>focusNode(n.id),'twig').title=n.quote;
+ continue}
+ button(article,a[i].text||'写这一拍…',()=>{active=i;render()},a[i].yellow?'beat yellow':'beat').dataset.n=String(i+1).padStart(2,'0');continue}
+const box=document.createElement('div'),t=document.createElement('textarea'),bar=document.createElement('div');box.className='edit';bar.className='tools';article.append(box);box.append(t,bar);bind(t,a[i],'text');t.placeholder='这一拍发生什么？';t.rows=1;t.style.height=Math.max(60,t.scrollHeight+6)+'px';t.addEventListener('input',()=>{t.style.height='auto';t.style.height=t.scrollHeight+6+'px'});
+for(const [label,d] of [['↑',-1],['↓',1]])button(bar,label,()=>change(()=>{[a[i],a[i+d]]=[a[i+d],a[i]]},i+d)).disabled=!a[i+d];
+if(a[i].yellow)button(bar,'撤回补写',()=>change(()=>a.splice(i,1)));button(bar,'停一拍',()=>insert(i+1,'……'));button(bar,'剪掉',()=>change(()=>a.splice(i,1)));button(bar,'好了',()=>{active=-1;render()},'end dark');t.focus({preventScroll:true});box.scrollIntoView({block:'center'})
+}}
+$('#undo').onclick=()=>{doc=historyStack.pop();draft.value=doc.pendingIdea||'';active=-1;save();render()};$('#preview').onclick=()=>{reading=!reading;active=-1;render();scrollTo(0,0)};
+
+const seed=$('#seed'),draft=$('#draft'),panel=$('#source'),plan=$('#plan');
+let timer,busy=false;
+function note(msg){clearTimeout(timer);$('#notice').textContent=msg;timer=setTimeout(()=>$('#notice').textContent='',4700)}
+function visibleText(b){return b.mask?(b.mask.source===b.text?b.mask.reader:"【蒙版待复核】"):b.text}
+function tally(){const n=doc.beats.reduce((v,b)=>v+Array.from(visibleText(b).replace(/[\s\u0085]/gu,'')).length,0);$('#total').textContent=`当前 ${n} 字`}
+$('#goal').oninput=e=>{doc.target=e.target.value?Number(e.target.value):null;save()};
+function sync(){tally();$('#guide').hidden=reading||location.protocol==='file:';$('#step').textContent=doc.written?'④ 读一遍 · 不满意就点句子或问搭档':doc.spine?'③ 点「按骨架写成小说」，先看对照再采用':doc.proposal?'② 先改候选，每行一拍，确认后才分拍':'① 先讲最想看的那一下，再点 AI 构思整章';$('#meter').hidden=!doc.spine||reading;$('#goal').value=doc.target??'';$('#goal').parentElement.hidden=!!doc.written;document.getElementById("locked")?.remove();
+ const ready=!!doc.spine;$('#compose').hidden=!ready||reading||!!doc.written;panel.open=!ready;article.hidden=!ready;$('footer').hidden=!ready;$('#preview').hidden=!ready;
+ $('#source summary').textContent=ready?'查看本章骨架':'先放故事，再定主线';seed.value=doc.seed||'';seed.readOnly=ready;$('#reverse').hidden=ready;$('#manual').hidden=ready;$('#add').hidden=ready;$('#outline').hidden=ready;$('#proposal').hidden=ready||!doc.proposal;plan.value=doc.proposal||'';
+ const pics=$('#pics');pics.replaceChildren();(doc.images||[]).forEach((url,i)=>{const img=new Image();img.src=url;const b=button(pics,'',()=>change(()=>(doc.proposal="",doc.images.splice(i,1))));b.disabled=ready;const label=document.createElement('span');label.textContent=ready?i+1:`${i+1} · 移除`;b.append(img,label)});
+ if(ready){const p=document.createElement('p');p.style.whiteSpace='pre-wrap';p.textContent=doc.spine;pics.after(p);p.id='locked'}
+}
+seed.oninput=()=>{doc.seed=seed.value;doc.proposal='';$('#proposal').hidden=true;save()};plan.oninput=()=>{doc.proposal=plan.value;save()};
+$('#add').onclick=()=>$('#files').click();$('#files').onchange=async e=>{
+ const files=[...e.target.files],v=revision;e.target.value='';try{const images=await Promise.all(files.map(f=>new Promise((ok,no)=>{if(!/^image\/(png|jpeg|webp)$/.test(f.type))return no();const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(f)})));if(v!==revision)return note('素材已变化，请重新选图');change(()=>{doc.images.push(...images);doc.proposal=''})}catch{note('请选 PNG、JPG 或 WebP 图片')}};
+async function request(payload){
+ if(window.storyAI)return window.storyAI(payload);
+ if(location.protocol==='file:')throw Error('请双击「启动一拍.cmd」打开 AI 版');
+ const r=await fetch(payload.action==='tree'?'/api/tree':payload.action==='reverse'?'/api/reverse':'/api/story',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(390000)});
+ const data=await r.json();if(!r.ok)throw Error(data.error||'模型未就绪');return data
+}
+function ask(msg,diff=[],title='这件事由你定'){
+ const d=$('dialog'),list=$('#changes');list.replaceChildren();$('dialog h3').textContent=title;$('#question').textContent=msg;
+ function line(tag,t){const el=document.createElement(tag);el.textContent=t;list.append(el)}
+ for(const op of diff){line('small',`第 ${op.index+1} 拍 · `+({insert:'加入',replace:'改写',move:`移至第 ${op.to+1} 拍`,delete:'剪掉'})[op.tool]);
+ if(op.before)line(op.tool==='move'?'span':'del',op.before);if(op.after)line('ins',op.after)}
+ $('button[value="yes"]').textContent=diff.length?'采用改动':'继续';d.returnValue='no';d.showModal();d.scrollTop=0;return new Promise(ok=>d.onclose=()=>ok(d.returnValue==='yes'))
+}
+const valid=t=>typeof t==='string'&&t.trim();let consent=false;
+async function run(action){
+ if(busy||reading)return;const outline=action==='outline',compose=action==='compose',idea=action==='optimize'?draft.value:'';
+ if(compose&&!$('#goal').reportValidity())return;
+ if(outline&&!doc.seed.trim()&&!doc.images.length)return note('先放漫画或写一段梗概');
+ if(action==='optimize'&&!valid(idea))return draft.focus();
+ const v=revision,b=$(outline?'#outline':compose?'#compose':'#start'),label=b.textContent,selected=active;
+ busy=b.disabled=true;
+ try{
+ if(!consent&&!window.storyAI&&location.protocol!=='file:'){consent=await ask('本页 AI 操作会把递归梗概、叶飞风格卡摘要、漫画、梗概、正文、前文摘录、全书计划、作者钉住内容、风味样句及本次输入发往你配置的模型服务。每次通常调用 5 次，返修最多 7 次，可能计费。',[],'本页启用 AI？');if(!consent)return}
+ b.textContent='编排中…';const r=await request({action,chapter:story.get(),idea,selected,book,number:chapterNo});
+ const stale=()=>v!==revision||reading||(action==='optimize'&&idea!==draft.value);
+ if(stale())return note('内容已变，未套用旧结果');
+ if(!r.outline&&!r.diff){if(r.question){await ask(r.question,[],'还缺一句，补进输入框再试');(outline?seed:draft).focus();return}throw Error('没有有效结果')}
+ if(outline){if(!Array.isArray(r.outline)||!r.outline.length||!r.outline.every(valid))throw Error('没有收到完整构思');change(()=>{doc.proposal=r.outline.join('\n');doc.notes=r.notes;doc.history=r.history});plan.focus();if(r.question)note(r.question);return}
+ if(!Array.isArray(r.beats)||!r.beats.length||!r.beats.every(x=>typeof x.text==='string')||!r.diff?.length)throw Error('差异无效');
+ if((compose||r.red!==false)&&!await ask(r.question||r.taste||'核对后采用',r.diff,compose?`骨架 → 小说${r.actual?' · '+r.actual+' / '+r.target+' 字':''}`:'这件事由你定'))return;
+ if(stale())return note('原稿已变，请重试');
+ change(()=>{doc.beats=r.beats;if(!compose)doc.pendingIdea="";doc.idea=idea;doc.diff=r.diff;doc.history=r.history;doc.notes=r.notes;doc.taste=r.taste;if(compose)doc.written=true});if(!compose)draft.value='';
+ const nodes=article.querySelectorAll('.beat');let first;
+ for(const op of r.diff){const n=nodes[op.tool==='move'?op.to:op.index];if(n){first??=n;n.classList.add('flash')}}
+ first?.scrollIntoView({block:'center',behavior:'smooth'});note(`改了 ${r.diff.length} 处 · 可撤销`)
+ }catch(e){note(e.message||'请求失败，原文未动')}finally{busy=b.disabled=false;b.textContent=label}
+}
+$('#reverse').onclick=async()=>{
+ if(busy||doc.spine)return;
+ const text=seed.value,b=$('#reverse'),v=revision;
+ if(!text.trim())return note('请先粘贴完整章节');
+ busy=b.disabled=true;
+ try{
+ if(!window.storyAI&&location.protocol!=='file:'&&!await ask('将原文和风味样句发送给已配置的模型，调用一次，可能计费。只拆文字，不分析图片。',[],'逆向拆章？'))return;
+ b.textContent='正在拆章…';const r=await request({action:'reverse',text});
+ if(v!==revision||seed.value!==text)return note('原文已变，旧结果未采用');
+ if(!r.beats?.length||!r.spine||!Array.isArray(r.diff))throw Error('拆拍结果不完整');
+ let use=false;
+ if(r.diff.length){
+ const no=$('button[value="no"]'),label=no.textContent;no.textContent='只拆原文';
+ try{use=await ask(`原文至少保留 ${r.kept}%（不计空白）。可只拆拍，不改字。`,r.diff,`拆成 ${r.beats.length} 拍 · ${r.diff.length} 处建议`)}finally{no.textContent=label}
+ if($('dialog').returnValue==='')return;
+ }
+ if(v!==revision)return;
+ if(use)for(const d of r.diff)r.beats[d.index].text=d.after;
+ change(()=>{doc.original=text;doc.seed=text;doc.spine=r.spine;doc.beats=r.beats;doc.diff=use?r.diff:[];doc.written=true;delete doc.proposal;delete doc.notes});
+ note(`已拆成 ${r.beats.length} 拍 · ${use?'已轻修':'保留原句'}${r.skipped?' · 已跳过不符合要求的建议':''}`)
+ }catch(e){note(e.message)}finally{busy=b.disabled=false;b.textContent='✦ 逆向拆章'}
+};
+$('#compose').onclick=()=>run('compose');
+$('#manual').onclick=()=>{if(!doc.seed.trim()&&!doc.images.length)return note('先放漫画或写一段梗概');$('#proposal').hidden=false;plan.value=doc.proposal||doc.seed;plan.placeholder='每行写一拍';plan.focus()};
+$('#outline').onclick=()=>run('outline');$('#start').onclick=sendPartner;
+$('#accept').onclick=()=>{if(!doc.seed.trim()&&!doc.images.length)return note('先放漫画或写一段梗概');if(!valid(plan.value))return note('主线不能为空');if(!confirm('确认采用以下骨架？这一步只分拍，不自动扩写。\n\n'+plan.value))return;change(()=>{doc.written=false;doc.spine=plan.value;doc.beats=doc.spine.split(/\n/).filter(valid).map(text=>({text}))})};render();
+let chapterNo=1,version=null,pending=false,writing=null,saveTimer;
+const localBook=location.protocol==='http:'&&location.hostname==='127.0.0.1';
+async function disk(action,body){
+ const res=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const value=await res.json();if(!res.ok)throw Error(value.error||'存档失败');return value
+}
+function flush(){
+ if(writing)return writing;
+ writing=(async()=>{while(pending){pending=false;$('#disk').textContent='存稿中…';
+ const out=await disk('save',{number:chapterNo,chapter:doc,version,book});version=out.version;$('#disk').textContent='书稿已存'}})()
+ .catch(e=>{pending=true;$('#disk').textContent='未写入 · 点章号重试';note(e.message);throw e}).finally(()=>writing=null);
+ return writing
+}
+function queueSave(){pending=true;$('#disk').textContent='待存';clearTimeout(saveTimer);saveTimer=setTimeout(()=>flush().catch(()=>{}),650)}
+async function openChapter(n,first=false,setup=null){
+ if(!busy)closePartner();
+ if(busy||n<1||n>99999)return;
+ busy=true;document.body.inert=true;
+ try{
+ if(!first)await flush();
+ const found=await disk('load',{number:n,book});
+ if(found.chapter)doc=found.chapter;
+ else {
+  doc={title:setup?.title||`第 ${n} 章`,seed:setup?.idea||'',images:[],beats:[]};
+  if(setup?.idea){const base=await disk('synopsis',{book,number:n});if(!base.version)await disk('synopsis',{book,number:n,action:'append',module:30,values:{原话:setup.idea},instruction:'新章口述'})}
+ }
+ draft.value=doc.pendingIdea||'';chapterNo=n;version=found.version||null;historyStack=[];active=-1;reading=false;revision++;
+ document.body.classList.remove('shelf');$('main').classList.remove('shelf');$('#shelf').hidden=true;
+ $('#page').textContent=`第 ${n} 章`;$('#prev').disabled=!shelfChapters.some(c=>!c.deleted&&c.n<n);$('#next').disabled=!shelfChapters.some(c=>!c.deleted&&c.n>n);$('#home').textContent='‹ 目录';$('#home').onclick=()=>openShelf(book);$('#disk').textContent=version?'书稿已存':'新章';
+ try{localStorage.setItem(key+'.number'+(book?'.'+book:''),String(n))}catch{}
+ render();if(first&&!version)queueSave();scrollTo(0,0);
+ }catch(e){note(e.message);if(first)$('#disk').textContent='书库未连接'}finally{busy=false;document.body.inert=false}
+}
+draft.oninput=()=>{doc.pendingIdea=draft.value;save()};
+let shelfChapters=[],current=null,trash=false,managing=false;
+const selectedRows=new Set();
+async function openShelf(id=null,bin=false){
+ if(!busy)closePartner();
+ if(busy)return;busy=true;document.body.inert=true;
+ try{
+  await flush();
+  const books=(await disk('books',{})).books;
+  const entry=books.find(x=>x.id===id&&!x.hidden);
+  if(!entry)id=null;
+  const rows=entry?(await disk('chapters',{book:id,all:true})).chapters:[];
+  current=id;trash=bin;managing=false;selectedRows.clear();shelfChapters=rows;
+  if(entry)book=id;
+  document.body.classList.remove('reading');document.body.classList.add('shelf');$('#shelf').hidden=false;
+  $('#status').textContent='';$('#home').hidden=!entry&&!bin;$('#home').textContent=bin?'‹ 返回':'‹ 书架';
+  $('#home').onclick=()=>openShelf(bin?id:null);
+  const title=$('#shelftitle'),create=$('#create'),cards=$('#cards'),bar=$('#shelfActions');
+  title.textContent=bin?(entry?'已删章节':'已删书籍'):(entry?entry.title:'我的书架');
+  create.hidden=bin;create.textContent=entry?'＋ 新章':'＋ 新书';
+  create.onclick=async()=>{
+   if(busy)return;
+   const n=rows.reduce((v,x)=>Math.max(v,x.n),0)+1;
+   const result=await wizard(entry,n);if(!result)return;
+   try{
+    if(entry){await openChapter(n,true,result);return}
+    const added=await disk('book',{title:result.title,idea:result.idea});await openShelf(added.id);
+    if(current===added.id)create.click()
+   }catch(e){note(e.message)}
+  };
+  const list=entry?rows.filter(c=>!!c.deleted===bin):books.filter(x=>!!x.hidden===bin);
+  async function update(payload){
+   if(busy)return;busy=true;
+   try{await disk('manage',payload)}catch(e){note(e.message);return}finally{busy=false}
+   await openShelf(id,bin)
+  }
+  function draw(){
+   cards.replaceChildren();bar.replaceChildren();cards.className=entry?'chapters':'covers';
+   if(!list.length)cards.textContent=bin?'回收站是空的。':entry?'点「＋ 新章」写第一章。':'点「＋ 新书」开始写作。';
+   for(const item of list){
+    const wrap=document.createElement('div');wrap.className='shelfRow';cards.append(wrap);
+    const label=entry?`第 ${item.n} 章 · ${item.words} 字`:`${item.chapters} 章 · ${item.words} 字`;
+    const card=button(wrap,'',()=>{
+     if(bin)return update({action:'restore',book:entry?id:item.id,...(entry?{numbers:[item.n]}:{})});
+     if(!managing)return entry?openChapter(item.n):openShelf(item.id);
+     if(entry){selectedRows.has(item.n)?selectedRows.delete(item.n):selectedRows.add(item.n);draw()}
+    },'shelfCard');
+    const name=document.createElement('strong'),meta=document.createElement('small');name.textContent=item.title;meta.textContent=label+(bin?' · 点击恢复':'');card.append(name,meta);
+    if(managing&&entry)card.setAttribute('aria-pressed',selectedRows.has(item.n));
+    if(managing&&!entry){card.disabled=true;button(wrap,'改名',()=>{const t=prompt('新书名',item.title)?.trim();if(t)update({action:'rename',book:item.id,title:t})});button(wrap,'删除',()=>{if(confirm(`将《${item.title}》和全部章节移入回收站？`))update({action:'trash',book:item.id})},'danger')}
+    if(bin)button(wrap,'彻底删除',()=>{if(confirm(entry?`彻底删除第 ${item.n} 章及其文件？不可恢复。`:`彻底删除《${item.title}》及整个书目录？不可恢复。`))update({action:'purge',book:entry?id:item.id,...(entry?{numbers:[item.n]}:{})})},'danger');
+   }
+   if(!bin&&list.length)button(bar,managing?'完成':'管理',()=>{managing=!managing;selectedRows.clear();draw()});
+   if(managing&&entry)button(bar,`删除所选（${selectedRows.size}）`,()=>{if(confirm(`将选中的 ${selectedRows.size} 章移入回收站？`))update({action:'trash',book:id,numbers:[...selectedRows]})},'danger').disabled=!selectedRows.size;
+   if(!bin&&!managing&&(entry?rows.some(c=>c.deleted):books.some(x=>x.hidden)))button(bar,'回收站',()=>openShelf(id,true),'end');
+  }
+  draw();scrollTo(0,0)
+ }catch(e){note(e.message)}finally{busy=false;document.body.inert=false}
+}
+if(localBook){
+ $('#book').hidden=false;
+ $('#prev').onclick=()=>{const c=shelfChapters.filter(x=>!x.deleted&&x.n<chapterNo).pop();if(c)openChapter(c.n)};
+ $('#next').onclick=()=>{const c=shelfChapters.find(x=>!x.deleted&&x.n>chapterNo);if(c)openChapter(c.n)};
+ $('#page').onclick=()=>openShelf(book);
+ window.addEventListener('storychange',queueSave);
+ window.addEventListener('beforeunload',e=>{if(pending||writing){e.preventDefault();e.returnValue=''}});
+ try{book=localStorage.getItem(key+'.book')||''}catch{}
+ queueMicrotask(()=>openShelf())
+}
+let partnerConsent=null;
+const pane=$('#partner'),msgs=$('#messages');
+function closePartner(){pane.hidden=true;msgs.replaceChildren()}
+$('#collapse').onclick=closePartner;
+function showTurn(t,proposal=null,baseline=null){
+ const row=document.createElement('div');row.className='turn';msgs.append(row);
+ function line(tag,text){const x=document.createElement(tag);x.textContent=text;row.append(x);return x}
+ line('small',`第 ${t.number} 章 · 你`);line('p',t.message);
+ line('small',({chat:'搭档',read:'原文',story:'剧情经过',simulate:'平行预演',prose:'候选正文',edit:'修改建议'})[t.mode]||'搭档');
+ line('p',t.answer);
+ for(const n of new Set(t.refs||[]))button(row,`查看第 ${n} 章`,()=>openChapter(n),'twig');
+ if(t.candidate||['simulate','story'].includes(t.mode))button(row,'展开读',()=>{const d=$('#longread');$('#storytext').textContent=t.candidate?t.candidate.join('\n\n'):t.answer;d.showModal();d.scrollTop=0});
+ if(proposal?.diff?.length){const apply=button(row,'对照并采用',async()=>{
+ if(busy)return;
+ const validBase=()=>baseline===JSON.stringify([book,chapterNo,doc.beats]);
+ if(!validBase())return note('正文已变，请让搭档按新稿重做');
+ if(!await ask(t.mode==='prose'?'替换整章正文，保留原骨架。':'仅改当前章。采用后可以撤销。',proposal.diff,'核对改动')||!validBase())return;
+ change(()=>{doc.beats=proposal.beats;doc.diff=proposal.diff;doc.idea=t.message;if(t.mode==='prose')doc.written=true});apply.disabled=true;apply.textContent='已采用';note('已应用到当前章 · 可撤销')},'dark')}
+ return row
+}
+async function historyPanel(){
+ if(!localBook)return note('请用启动一拍打开');
+ if(!pane.hidden)return;
+ const scope=book;pane.hidden=false;msgs.replaceChildren();
+ try{const res=await disk('partner',{book,number:chapterNo,historyOnly:true});if(scope!==book||pane.hidden)return;for(const t of res.turns)showTurn(t);msgs.scrollTop=msgs.scrollHeight}catch(e){note(e.message)}
+}
+$('#talk').onclick=()=>pane.hidden?historyPanel():closePartner();
+async function sendPartner(){
+ if(!localBook)return note('请用启动一拍打开');
+ const message=draft.value.trim();if(!message)return historyPanel();if(busy||reading)return;
+ const b=$('#start'),base=JSON.stringify([book,chapterNo,doc.beats]),at=active;
+ busy=b.disabled=true;
+ try{
+ if(partnerConsent!==book){if(!await ask('搭档会向已配置模型发送递归梗概、叶飞风格卡摘要、本书目录、当前章、树图、前文摘录、最近对话和检索到的正文。每条消息最多调用 3 次，可能计费。讨论不会自动改稿。',[],'本页为这本书启用搭档？'))return;partnerConsent=book}
+ await historyPanel();b.textContent='思考中';
+ const out=await disk('partner',{book,number:chapterNo,message,selected:at,beats:doc.beats,spine:doc.spine,tree:matchesTree()?doc.tree:null});
+ pane.hidden=false;const row=showTurn(out.turn,out,base);msgs.scrollTop=row.offsetTop-msgs.offsetTop;
+ if(draft.value.trim()===message){draft.value='';doc.pendingIdea='';save()}
+ }catch(e){note(e.message)}finally{busy=b.disabled=false;b.textContent='发送'}
+}
+draft.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&(e.ctrlKey||e.metaKey)){e.preventDefault();sendPartner()}});
+</script><dialog id="longread"><form method="dialog"><button>返回对话</button></form><div id="storytext"></div></dialog><dialog id="setup"><h3></h3><label>名称<input maxlength="40" id="setupTitle"></label><label id="setupLabel"></label><textarea id="setupIdea" rows="4"></textarea><small>只说确定的，不知道就留空。不会自动调用模型。</small><form method="dialog"><button value="no">取消</button><button class="dark" value="yes">确认</button></form></dialog>
+<dialog id="outlineEdit"><h3>随心构思 · 一衡九藏</h3><button id="toVoice">口述</button> <button id="toPage">收一页</button><div class="tools"><select id="scope"></select><input id="ordinal" type="number" min="1" max="99999" value="1"><select id="module"></select></div><details id="flowExtras"><summary>所属卷篇 · 版本对照</summary><div id="belongs"><label>本章所属（先在上方保存卷或篇章）<input id="parentNames" placeholder="卷1、篇章1"></label><button id="linkParent">确认关联</button></div><select id="versions"></select><button id="compareFlow">查看差异</button><button id="useOld">恢复所选版本</button><pre id="compareText" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details><small id="guideTip"></small><select id="instance"></select><div class="tools"><button id="tryModule">✦ AI 试填这一项</button><button id="revertFill" hidden>撤回试填</button></div><div id="fields"></div><p id="outlineMsg" role="status"></p><div class="tools"><button id="discard">关闭</button><button id="restore">回退一版</button><button class="dark end" id="saveModule">确认这处</button></div></dialog>
+<script>
+function wizard(entry,n){const d=$('#setup');d.querySelector('h3').textContent=entry?`新章 · ${entry.title}`:'新书 · 先放一个念头';$('#setupTitle').value=entry?`第 ${n} 章`:'';$('#setupTitle').placeholder='起个暂用书名';$('#setupLabel').textContent=entry?'这一章最想让什么事情发生？':'哪句话、哪个画面让你舍不得丢？';$('#setupIdea').placeholder=entry?'例如：女鬼第一次送外卖，发现地址是茅山。':'例如：叶飞体谅追杀他的女鬼，反而害她又吃了亏。';$('#setupIdea').value='';d.returnValue='no';d.querySelector('.dark').textContent=entry?'确认开章':'确认开书，接着定首章';d.showModal();return new Promise(ok=>d.onclose=()=>{const title=$('#setupTitle').value.trim();ok(d.returnValue==='yes'?{title:title||(entry?`第 ${n} 章`:'未命名书'),idea:$('#setupIdea').value.trim()}:null)})}
+const dialogFlow=$('#outlineEdit'),scopeEl=$('#scope'),ord=$('#ordinal'),moduleEl=$('#module'),inst=$('#instance'),fields=$('#fields'),msg=$('#outlineMsg');
+let formDef,stateFlow,flowScope,flowRequest=0;
+function params(){return {book,number:chapterNo,scope:flowScope}}
+function option(el,value,label){el.add(new Option(label,value))}
+async function loadFlow(){
+ const id=++flowRequest;ord.hidden=!['卷','篇章','单场戏'].includes(scopeEl.value);flowScope=scopeEl.value+(ord.hidden?'':ord.value);stateFlow=null;fields.replaceChildren();msg.textContent='读取中…';
+ try{const data=await disk('synopsis',params());if(id!==flowRequest)return;stateFlow=data;msg.textContent='';rowsFlow()}catch(e){msg.textContent=e.message}}
+function rowsFlow(){if(!stateFlow)return;$('#belongs').hidden=flowScope!=='单章';$('#parentNames').value=(stateFlow.parents||[]).join('、');$('#compareText').textContent='';const vs=$('#versions');vs.replaceChildren();option(vs,'初始','初始空表');stateFlow.turns.forEach((t,i)=>option(vs,t.版本,`第 ${i+1} 版 · ${t.本轮只改}`));vs.value=stateFlow.turns.at(-1)?.基线版本||'初始';const k=moduleEl.value,m=formDef.模块[k],items=stateFlow.modules[k]||[];inst.replaceChildren();inst.hidden=!m.可重复;items.forEach((x,i)=>option(inst,i,`第 ${i+1} 条`));if(m.可重复){option(inst,items.length,'＋ 新增一轮');inst.value=String(k==='30'?items.length:Math.max(0,items.length-1))}paintFields()}
+let previousFill=null,nextQuestion='';
+function paintFields(){if(!stateFlow)return;editDirty=false;for(const el of [scopeEl,ord,moduleEl,inst])el.dataset.last=el.value;previousFill=null;nextQuestion='';$('#revertFill').hidden=true;$('#tryModule').hidden=moduleEl.value==='27';fields.replaceChildren();const k=moduleEl.value,m=formDef.模块[k],items=stateFlow.modules[k]||[],i=Number(inst.value||0),row=items[i]||{};$('#saveModule').hidden=k==='27';$('#restore').disabled=!stateFlow.turns.length;
+ $('#tryModule').hidden=['27','30'].includes(k);$('#saveModule').hidden=k==='27'||(k==='30'&&i<items.length);$('#saveModule').textContent=k==='30'?'保存原话':'确认这处';
+ $('#guideTip').textContent=k==='30'?'只说舍不得的那一下。先保存，再收一页；旧条只读。':k==='29'?'可以留空。自行整理，或点 AI 试填生成候选，确认才保存。':stateFlow.turns.at(-1)?.下一轮入口||'每次只改一项；不确定的保持待定。';
+ if(k==='27'){fields.textContent=stateFlow.turns.slice().reverse().map(r=>Object.entries(r).map(([f,v])=>`${f}：${v}`).join('\n')).join('\n\n')||'尚无修改';return}
+ for(const f of m.字段){const l=document.createElement('label');l.textContent=f;const x=document.createElement(f==='反转引擎'?'select':'textarea');x.dataset.field=f;if(x.tagName==='SELECT'){option(x,'','待定');for(const [code,v] of Object.entries(formDef.反转引擎))option(x,code,code+' · '+v)}else{x.rows=k==='30'?7:2;x.readOnly=k==='30'&&i<items.length;x.placeholder=k==='30'?'原话、画面、半句都可以':k==='29'?formDef.九藏说明[f]:'待定'}x.value=row[f]||((f==='本轮问题'&&i)?items[i-1].下一轮问题||'':'');l.append(x);fields.append(l)}
+ if(['卷','篇章','单场戏'].includes(scopeEl.value)&&k==='3')fields.querySelector('textarea').placeholder=flowScope;
+}
+$('#formOpen').onclick=async()=>{if(busy)return;try{formDef??=await disk('synopsis',{book,action:'schema'});scopeEl.replaceChildren();moduleEl.replaceChildren();formDef.范围.forEach(v=>option(scopeEl,v,v));for(const i of ['30','29',...Object.keys(formDef.模块).filter(i=>+i<29)])option(moduleEl,i,(+i<29?'工具库 '+i+' · ':'')+formDef.模块[i].名称);scopeEl.value='单章';moduleEl.value='30';ord.value='1';editDirty=false;$('#flowExtras').open=false;dialogFlow.showModal();await loadFlow()}catch(e){note(e.message)}};
+let editDirty=false;
+fields.oninput=()=>editDirty=true;
+for(const [id,key] of [['#toVoice','30'],['#toPage','29']])$(id).onclick=()=>{if(!stateFlow||moduleEl.value===key)return;if(editDirty){msg.textContent='请先保存当前输入';return}moduleEl.value=key;rowsFlow()};
+function leaveForm(){return !editDirty||confirm('当前模块还没保存，放弃这些输入吗？')}
+for(const el of [scopeEl,ord,moduleEl,inst])el.onchange=()=>{if(!leaveForm()){el.value=el.dataset.last;return}editDirty=false;el.dataset.last=el.value;if(el===inst)paintFields();else if(el===moduleEl)rowsFlow();else loadFlow()};
+dialogFlow.oncancel=e=>{if(!leaveForm())e.preventDefault()};$('#discard').onclick=()=>{if(leaveForm())dialogFlow.close()};
+async function extras(action){if(!stateFlow||busy)return;const req={...params(),action,version:stateFlow.version,target:$('#versions').value};if(action!=='compare'&&!leaveForm())return;
+ if(action==='parents')req.parents=$('#parentNames').value.split(/[、,，\s]+/).filter(Boolean);
+ if(action==='restore'&&!confirm('用选中版本恢复本范围梗概？不改正文。'))return;
+ dialogFlow.inert=true;try{const out=await disk('synopsis',req);if(action==='compare'){$('#compareText').textContent=Object.entries(out.diff).map(([k,v])=>(formDef.模块[k]?.名称||k)+'\n旧：'+JSON.stringify(v[0]??'待定')+'\n现：'+JSON.stringify(v[1]??'待定')).join('\n')||'两版内容相同';return}stateFlow=out;rowsFlow();msg.textContent='梗概已更新'}catch(e){msg.textContent=e.message}finally{dialogFlow.inert=false}}
+$('#linkParent').onclick=()=>extras('parents');$('#compareFlow').onclick=()=>extras('compare');$('#useOld').onclick=()=>extras('restore');
+async function submitFlow(restore){if(!stateFlow)return;const module=Number(moduleEl.value),items=stateFlow.modules[module]||[],row=Number(inst.value||0),values={};
+ for(const x of fields.querySelectorAll('[data-field]'))if(x.value.trim()!==(items[row]?.[x.dataset.field]||''))values[x.dataset.field]=module===30?x.value:(x.value.trim()||'待定');
+ const req={...params(),version:stateFlow.version,module,row,values,action:formDef.模块[module].可重复&&row===items.length?'append':'patch'};
+ if(nextQuestion&&!restore)req.turn={'下一轮入口':nextQuestion};if(restore){req.target=stateFlow.turns.at(-1)?.基线版本;if(!req.target)return;req.action='restore';if(!confirm('回退这一范围的上一版？历史仍保留。'))return}
+ else if(!Object.keys(values).length){msg.textContent='没有变化';return}
+ dialogFlow.inert=true;try{stateFlow=await disk('synopsis',req);rowsFlow();msg.textContent='已保存梗概，不改现有正文。下次构思或改稿时使用。'}catch(e){msg.textContent=e.message}finally{dialogFlow.inert=false}}
+function fillFields(values){for(const x of fields.querySelectorAll('[data-field]'))x.value=values[x.dataset.field]||''}
+$('#tryModule').onclick=async()=>{
+ if(!stateFlow||busy)return;
+ if(!confirm('仅试填当前模块。提交当前输入、本范围口述原话与旁支、本章素材、上层梗概、前文摘录和叶飞风格摘要，调用一次模型，可能计费。未确认不会保存。'))return;
+ const version=stateFlow.version,values=Object.fromEntries([...fields.querySelectorAll('[data-field]')].map(x=>[x.dataset.field,x.value]));
+ const id=++flowRequest;busy=true;dialogFlow.inert=true;msg.textContent='正在构思这一处…';
+ try{const result=await disk('suggest',{...params(),module:Number(moduleEl.value),version,row:Number(inst.value||0),idea:seed.value,values});if(!dialogFlow.open||id!==flowRequest)return;
+ editDirty=true;previousFill=values;$('#revertFill').hidden=false;fillFields(result.values);nextQuestion=result.next_question;msg.textContent='候选，尚未保存 · '+nextQuestion;fields.scrollIntoView({block:'start'})
+ }catch(e){msg.textContent=e.message}finally{busy=false;dialogFlow.inert=false}
+};
+$('#revertFill').onclick=()=>{if(previousFill)fillFields(previousFill);nextQuestion='';$('#revertFill').hidden=true;msg.textContent='已撤回试填'};
+$('#saveModule').onclick=()=>submitFlow(false);$('#restore').onclick=()=>submitFlow(true);
+</script><dialog id="polishDoc"><div class="tools"><strong>正文精修</strong><button id="polishClose" class="end">关闭</button></div>
+<textarea id="polishText" rows="12" placeholder="粘贴你写好的正文，不用先分段，也不用填梗概。"></textarea>
+<div id="polishPreview" hidden></div><small role="status" id="polishState">AI 按换人、动作、转念分段，修改先给你看。只发送这份正文，按每批最多 120 个片段调用一次，可能计费。</small>
+<div class="tools" id="polishActions"><button id="plainFormat">本地按句分段</button><button class="dark end" id="polishGo">AI 分段精修</button></div>
+<div class="tools" id="polishDone" hidden><button id="polishBack">返回编辑</button><button id="formatOnly">只用排版</button><button class="dark end" id="usePolish">采用精修</button></div></dialog>
+<script>
+const pd=$('#polishDoc'),pt=$('#polishText'),pp=$('#polishPreview'),ps=$('#polishState'),hintPolish=ps.textContent;
+let polished=[],polishRev,polishSource,polishScope;
+function polishMode(preview){pt.hidden=preview;pp.hidden=!preview;$('#polishActions').hidden=preview;$('#polishDone').hidden=!preview;pd.scrollTop=0}
+$('#polish').onclick=()=>{if(busy)return;polishRev=revision;const scope=JSON.stringify([book,chapterNo]);if(scope!==polishScope||!pt.value.trim()){pt.value=doc.beats.map(x=>x.text).join('\n')||'';polishScope=scope}ps.textContent=hintPolish;polishMode(false);pd.showModal();pt.focus();pt.select()};
+$('#polishClose').onclick=()=>pd.close();$('#polishBack').onclick=()=>{ps.textContent=hintPolish;polishMode(false);pt.focus()};
+async function doPolish(local){
+ if(busy)return;polishSource=pt.value;if(!polishSource.trim()){pt.focus();return}
+ busy=true;pt.readOnly=true;$('#polishGo').disabled=$('#plainFormat').disabled=true;ps.textContent='正在分段，原稿未动…';
+ try{const result=await disk('polish',{text:polishSource,local});if(!pd.open)return;
+ polished=result.paragraphs;pp.replaceChildren();for(const item of polished){const para=document.createElement('p');pp.append(para);if(item.original===item.revised)para.textContent=item.original;else{for(const [tag,str] of [['del',item.original],['ins',item.revised]]){const node=document.createElement(tag);node.textContent=str;para.append(node)}}}
+ ps.textContent=`${polished.length} 段 · ${result.changes} 处改字。只用排版不会改动原句。`;$('#usePolish').hidden=!result.changes;polishMode(true)
+ }catch(e){ps.textContent=e.message+'，可以试试本地按句分段。'}finally{busy=false;pt.readOnly=false;$('#polishGo').disabled=$('#plainFormat').disabled=false}}
+function adoptPolish(revise){
+ if(revision!==polishRev||JSON.stringify([book,chapterNo])!==polishScope){ps.textContent='当前稿件已变化，请重新打开精修';return}
+ if(doc.beats.some(b=>b.locked||b.mask)){ps.textContent='本章有锁定或蒙版，请先解除，或在新章导入。';return}
+ if((doc.beats.length||doc.spine)&&!confirm('将用预览替换本章正文并重新分拍，保留原章纲，原有拍注和关系树不会沿用。可撤销。'))return;
+ change(()=>{doc.original=polishSource;doc.seed=doc.seed||polishSource;doc.beats=polished.map(x=>({text:revise?x.revised:x.original}));doc.spine=doc.spine||doc.beats.map(b=>b.text).join('\n');doc.written=true;doc.diff=revise?polished.flatMap((x,index)=>x.original===x.revised?[]:[{tool:'replace',index,before:x.original,after:x.revised}]):[];for(const k of ['tree','proposal','notes','chosenRoute','taste'])delete doc[k]});pt.value='';pd.close();note('已排版，点「读一遍」看全文');scrollTo(0,0)
+}
+$('#polishGo').onclick=()=>doPolish(false);$('#plainFormat').onclick=()=>doPolish(true);$('#formatOnly').onclick=()=>adoptPolish(false);$('#usePolish').onclick=()=>adoptPolish(true);
+</script></html>

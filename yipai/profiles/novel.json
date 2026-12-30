@@ -1,0 +1,56 @@
+{
+  "id": "novel",
+  "name": "小说",
+  "labels": {
+    "book": "书",
+    "chapter": "章",
+    "beat": "拍"
+  },
+  "layers": {
+    "actor": {
+      "name": "actor",
+      "type": "string"
+    },
+    "behavior": {
+      "name": "behavior",
+      "type": "string"
+    },
+    "lens": {
+      "name": "lens",
+      "type": "string"
+    },
+    "experience": {
+      "name": "experience",
+      "type": "string"
+    },
+    "unspoken": {
+      "name": "unspoken",
+      "type": "string"
+    },
+    "cost": {
+      "name": "cost",
+      "type": "string"
+    },
+    "dialogue": {
+      "name": "dialogue",
+      "type": "string"
+    },
+    "note": {
+      "name": "note",
+      "type": "string"
+    }
+  },
+  "edges": [
+    "起",
+    "递进",
+    "转折",
+    "因果",
+    "对比",
+    "条件",
+    "并列",
+    "见撞",
+    "见变",
+    "见植"
+  ],
+  "version": 1
+}

@@ -1,0 +1,53 @@
+# ── 密钥与模型配置（按需本地创建，绝不入库）──
+模型.txt
+.env
+yipai/text_model.json
+
+# ── 运行时数据：会话、记忆、数据库、飞书绑定 ──
+data/
+.weekend/
+*.db
+*.db-shm
+*.db-wal
+
+# ── 个人内容与工程产物：书稿、画布工程、建模素材、成片 ──
+一拍书稿/
+一拍工程/
+建模/
+动画/
+谱子/*.out
+yipai/直接口喷构思.txt
+yipai/故事梗概表.json
+
+# ── 个人提示词原稿：只保留 AGENTS.md 示例，自己加的原稿不入库 ──
+rules/*.txt
+rules/*.md
+!rules/AGENTS.md
+rules/专项原稿/
+
+# ── 记忆压测报告（含本机实测细节，按需本地生成）──
+hy-memory-report.json
+hy-memory-report.md
+memory-stress-report.json
+memory-stress-report.md
+
+# ── 依赖与缓存 ──
+node_modules/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.vite/
+
+# ── 备份、临时与导出 ──
+*.bak
+*.tmp-*
+yipai/xiang/*.out/
+output/
+dist/
+
+# ── 编辑器与系统 ──
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

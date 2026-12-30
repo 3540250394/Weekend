@@ -1,0 +1,9 @@
+{
+  "feishu_bot": {
+    "enabled": false,
+    "app_id": "cli_你的app_id",
+    "app_secret": "你的app_secret",
+    "open_id": "",
+    "alert": true
+  }
+}

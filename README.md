@@ -1,0 +1,253 @@
+# Weekend
+
+**v1.2.0** · 一个跑在自己电脑上的 AI Agent 运行时，加一套给小说、漫画用的创作工作台。
+
+> 1.2 更新：记忆写入侧（自动捕获 + 命中预算）、外部访问控制与设置向导、协议驱动的 Vue 渲染画布、两套记忆压测。详见「1.2 更新了什么」。
+
+它能干这几件事：在终端里接活，把上下文按预算分层，快撑爆时自己压缩，长任务不至于半路失忆；把说过的事记进本地记忆库，下次接着用；把活拆给子 Agent 并行干，结果收回主干；旁边还挂着「一拍」——从梗概、骨架、人物、节奏一路写到成稿的本地小说编辑部，以及浏览器里的节点式编程画布。模型随便接，密钥不出这台机器。
+
+Weekend 的主体是一个终端里的 Agent 循环：它把对话、工具调用、上下文分层、持久记忆、多角色委派这几件事拆成独立模块，用 Node 原生能力（`node:sqlite`、`node:test`）跑，不依赖外部框架。旁边挂着两块实验性的东西——「一拍」小说编辑部（Python，本地网页 + MCP 工具集）和「编程画布」（浏览器里的节点式编程/可视化编辑器）。三块共用同一个模型接入配置。
+
+这个仓库是**可运行的骨架**：代码、前端页面、测试全在，个人使用过程中产生的会话库、记忆库、书稿、建模素材、个人提示词原稿都不在仓库里，需要你自己配置后从零跑起来。
+
+## 1.2 更新了什么
+
+- **记忆有了写入侧**（`auto-memory.mjs`）。之前只有读和检索，现在从用户的明确陈述里抽长期事实、偏好和纠偏，写进已确认记忆。守住四条：只认 `source=user` 的陈述；精确值（名称、版本、端口、路径、日期、金额）原样保留；否定与范围不反转；问候、元叙述、助手口吻和一次性提醒不进库。入库前过预算，超了就按 `BUDGET_LINES` / `BUDGET_BYTES` 截断。
+- **外部访问控制**（`src/access.mjs`）。飞书、网页这些外部入口能进哪些人、能做什么，分四档：完全控制、仅对话、只读、关闭。白名单 / 黑名单按 `open_id`、`chat_id` 管，可禁斜杠命令，可给额外只读目录。本地终端永远完全控制，防止把自己锁在外面。
+- **设置向导**（`src/settings-menu.mjs`）。把纯状态转成可上下键、数字键、搜索选择的菜单项，不碰终端渲染与落盘，能离线单测。访问、审批、上下文、飞书四组配置都在里面改。
+- **协议驱动的 Vue 渲染画布**（`vue/` + `yipai/vue.mjs`）。AI 只输出节点树 JSON，Vue 按白名单组件渲染，再由浏览器量出来的事实做审计回环；`yipai/vue.mjs` 把单文件 `.vue` 编译成可预览页面，也能直接打印渲染器的装配规范。这块单独开源在 [vue-designer](https://github.com/3540250394/vue-designer)，本仓库带的是同一份文件，供「一拍」编程画布直接调用。
+- **两套记忆压测**（`hy-memory-e2e.mjs`、`memory-stress-e2e.mjs`）。前者把写入、检索、冻结读者、冻结评审拆开打分（PRM + 2·ORM − 0.3·增长惩罚），后者压边界、洪泛和敏感信息过滤。都跑在独立临时目录，不碰真实 `data/`，不访问外部模型。`npm run test:memory` 一次跑完。
+- **两个可直接看的界面**（`yipai/Muse.vue`、`yipai/NightRoom.vue`）。一个随笔编辑器，一个编剧室：三个角色在同一张桌上接话，引用、钉住、暂停都在本地完成，不连外部模型。
+
+## 长什么样
+
+终端界面是纯文本的，这里放两张非终端的实拍：
+
+自己的模型丢进查看器，转着看结构和拆件：
+
+<img src="docs/images/model-viewer.png" width="900" alt="白隼无人机模型查看器">
+
+这一次把仓库整理、脱敏、写配置文档、发布、打 tag 的全程都交给它跑，账单是 3 块；旁边那根柱子是同一天另一套工具的花费（图里为当次实测，不是标价）：
+
+<img src="docs/images/cost.png" width="900" alt="发布任务的实际花费对比">
+
+## 目录结构
+
+```
+.
+├─ main.mjs                 主程序入口（终端 UI、命令分发）
+├─ agent-loop.mjs           Agent 循环：模型请求 → 工具提案 → 执行 → 回填
+├─ tools.mjs                工具注册表与本地工具实现
+├─ modes.mjs                模式系统（普通、持续、专项模式的切换与提示词装配）
+├─ adapt.mjs                上下文适配：分层预算、裁剪、压缩
+├─ compact.mjs              上下文压缩策略
+├─ config.mjs               四分路径、TOML 配置、SQLite 迁移、备份
+├─ memory.mjs               长期记忆读写
+├─ auto-memory.mjs          记忆写入侧：抽取长期事实，带预算与陷阱过滤
+├─ session.mjs              会话存储
+├─ provider.mjs             模型 provider 抽象
+├─ remote-chat.mjs          OpenAI 兼容 Chat Completions 客户端
+├─ terminal.mjs             终端渲染与交互
+├─ studio.mjs               创作工作台桥接
+├─ feishu_bot.py            飞书机器人（长连接，另一条入口）
+├─ local.py                 本地 Ollama/GGUF 启动器（不联网）
+├─ src/                     模块化子系统：会话、房间、任务、MCP、委派、访问控制、设置向导等
+├─ rules/                   规则目录（仓库只带 AGENTS.md 示例，原稿自备，见下文）
+├─ skills/                  可插拔技能示例
+├─ vue/                     协议驱动的 Vue 渲染包（VueDesigner.vue + 装配规范）
+├─ yipai/                   「一拍」小说/漫画工作台（Python）
+├─ yipai/vue.mjs            单文件 .vue 编译预览 / 打印渲染器规范
+├─ 谱子/                    简谱解析提示词
+├─ wk.cmd                   Windows 启动脚本（远程模型）
+├─ wk-local.cmd             Windows 启动脚本（本地 GGUF 模型）
+├─ 启动一拍.cmd              启动「一拍」本地网页
+├─ 一拍.html / yipai-编程画布.html / yipai.css   前端页面
+├─ mcp.json                 MCP 客户端配置模板
+├─ 模型.txt.example         模型配置文件模板
+├─ hy-memory-e2e.mjs        Hy-Memory 思想驱动记忆 E2E（含陷阱、预算与增长惩罚）
+├─ memory-stress-e2e.mjs    记忆压力集（边界、洪泛、敏感信息过滤）
+└─ *.test.mjs               测试（node --test）
+```
+
+## 环境要求
+
+- **Windows 10/11**（启动脚本是 `.cmd`；核心 mjs 逻辑跨平台，但 `node-pty`、路径假设、终端渲染都按 Windows 调过）
+- **Node.js ≥ 22.5**（用到 `node:sqlite`、`node --test`）
+- **Python ≥ 3.10**（一拍工作台、飞书机器人）
+- 可选：`python -m pip install jsonschema`（一拍的书稿结构校验）
+- 可选：`ollama`（想跑本地模型时）
+
+```powershell
+npm install
+```
+
+`node-pty` 需要编译工具链；如果安装失败，先装 VS Build Tools 的「使用 C++ 的桌面开发」再重试。
+
+## 配置一：接模型（必须）
+
+Weekend 的模型配置走一个四行纯文本文件 `模型.txt`，放在项目根目录。它被 `.gitignore` 排除，不会误传。
+
+```text
+https://api.openai.com/v1
+sk-你的密钥
+gpt-4o-mini
+128000
+```
+
+四行依次是：**接口根地址**（OpenAI 兼容的 `/v1`，程序自己拼 `/chat/completions`）、**API Key**、**模型名**、**上下文窗口 tokens**。第四行可以省略，省略时按代码里的默认窗口估算；如果模型真实窗口和默认值差很多，建议写上，否则压缩时机算不准。
+
+从模板开始：
+
+```powershell
+Copy-Item 模型.txt.example 模型.txt
+notepad 模型.txt
+```
+
+程序读取逻辑在 `src/wk-env.mjs`：它会校验行数、去掉地址末尾的斜杠、把三行分别写进 `WK_BASE_URL` / `WK_API_KEY` / `WK_MODEL`，之后整个进程都用这三个环境变量。所以你也可以绕过文件、直接设环境变量启动：
+
+```powershell
+$env:WK_BASE_URL='https://api.openai.com/v1'
+$env:WK_API_KEY='sk-...'
+$env:WK_MODEL='gpt-4o-mini'
+$env:WK_WINDOW_TOKENS='128000'
+node --disable-warning=ExperimentalWarning src/launch.mjs
+```
+
+常用的可选环境变量：`WK_MAX_TOKENS`（单次回复上限）、`WK_MAX_ROUNDS`（单轮最多几轮工具循环）、`WK_HOME`（个人数据目录，默认 `~/.weekend`）、`WK_RULES_DIR`（规则目录，默认 `rules/`）、`WK_PORT`、`WK_SKIP_MCP=1`（跳过 MCP 加载）、`WK_STREAM_IDLE_TIMEOUT_MS`。
+
+## 启动一：终端 Agent
+
+```powershell
+.\wk.cmd
+```
+
+等价的 `npm start`。启动时会打印实际使用的模型和服务域名，先确认这一步对得上再继续。
+
+**本地模型（不联网）**：把 GGUF 路径塞给 `WK_GGUF`，然后跑 `.\wk-local.cmd`。`local.py` 会临时起一个只监听 127.0.0.1 随机端口的 `ollama serve`，用 `ollama create` 把 GGUF 导入成带哈希标签的临时模型，进程退出时一并关掉，不改你的全局 Ollama 配置。
+
+```powershell
+$env:WK_GGUF='D:\models\qwen2.5-7b-instruct-q4_k_m.gguf'
+.\wk-local.cmd
+```
+
+## 数据放在哪
+
+程序目录只读，个人世界独立持久，这是 `config.mjs` 里写死的一条约束（四个路径不允许互相重合）：
+
+| 位置 | 内容 |
+|---|---|
+| `~/.weekend/`（可用 `WK_HOME` 改） | `config.toml` 总配置、`connectors.json`、`shortcuts.json`、`weekend.db` 会话与记忆库、`memory/` |
+| `<项目>/.weekend/` | 项目级运行态 |
+| 系统临时目录 | 隔离缓存（`wk-cache-<hash>`，可清） |
+| 程序目录 | 只读源代码与规则 |
+
+`config.toml` 分五段：`general`、`preferences`、`models`、`permissions`、`aliases`。值只支持字符串、布尔、安全整数和数组；第一次运行会自动生成，直接编辑即可。
+
+## 配置二：一拍小说工作台
+
+「一拍」是一个只在本机跑的写小说/漫画工作台：Python 起页面，模型只负责提 JSON 工具提案，网页不执行模型给的代码。
+
+```powershell
+python -m pip install jsonschema
+```
+
+它的模型配置**不复用** `模型.txt`，单独走环境变量：
+
+| 变量 | 作用 |
+|---|---|
+| `YIPAI_BASE` | 兼容 OpenAI Chat Completions 的根地址，通常以 `/v1` 结尾 |
+| `YIPAI_MODEL` | 主模型名，必须支持 strict `json_schema` |
+| `YIPAI_KEY` | 密钥 |
+| `YIPAI_LIBRARY` | 专用书库目录，不设则默认 `一拍书稿/` |
+| `YIPAI_LENGTH` | 定长成文的字数，默认沿用 `YIPAI_MODEL` 的约定 |
+| `YIPAI_SIGHT` / `YIPAI_FEEL` / `YIPAI_VOICE` / `YIPAI_WRITE` / `YIPAI_REVIEW` | 按角色覆盖模型；漫画需要 `sight`、`feel`、`review` 支持视觉 |
+
+```powershell
+$env:YIPAI_BASE='https://api.openai.com/v1'
+$env:YIPAI_MODEL='gpt-4o'
+$env:YIPAI_KEY='sk-...'
+.\启动一拍.cmd
+```
+
+浏览器打开 `http://127.0.0.1:8787/`。流程是：放图或梗概 → 构思 → 确认主线 → 按骨架写成小说 → 确认差异。双击 `一拍.html` 和走这个本地网址**不是同一套浏览器存储**，书库功能只在本地网址下可用。
+
+书库目录一本书一个文件夹，作者入口是两个可直接改的文件：`大纲/全书.md` 和 `记忆/作者钉住.md`（分别只读开头 650 和 600 字符，重要的往上写）。自动生成的文件按五位章号命名，会被程序重写，不要当双向编辑器用；要恢复内容读章节 JSON。
+
+常驻的离线自检：
+
+```powershell
+python yipai\test_story.py
+```
+
+## 配置三：MCP 接入
+
+`mcp.json` 是模板，里面的 `<项目根目录绝对路径>` 必须替换成你自己的绝对路径（JSON 不支持注释，所以我留了占位符，别原样丢给客户端）：
+
+```json
+{
+  "mcpServers": {
+    "yipai": {
+      "command": "python",
+      "args": ["-I", "-X", "utf8", "D:/your/path/Weekend/yipai/studio_mcp.py"],
+      "env": { "YIPAI_LIBRARY": "D:/your/path/Weekend/一拍书稿" },
+      "disabled": false
+    }
+  }
+}
+```
+
+四个可接入的 MCP 服务：
+
+| 服务 | 入口 | 说明 |
+|---|---|---|
+| 一拍综合工作室 | `yipai/studio_mcp.py` | 27 个工具：构思、写作、风格、版本与资料管理 |
+| 一拍编程画布 | `yipai/yipai_mcp.py` | 22 个工具，需要先起本地 8793 端口的画布服务 |
+| 一拍认知演法 | `yipai/cognition/mcp.py` | 21 个工具：概念、模型影响分析、实验分叉、证据绑定 |
+| 象工作室 | `yipai/xiang/studio/app.py` | 4 个工具，启动时加 `--mcp` 参数 |
+
+`yipai/cognition/fixtures.py` 是认知演法的验证集材料入口，默认读 `口喷实测_剪停顿/原声.wav`（仓库不含该音频）。`demo.py`、`test_acceptance.py`、`test_v1.py` 依赖它，跑之前用 `YIPAI_AUDIO` 指向你自己的 wav 文件。
+
+## 配置四：飞书机器人（可选）
+
+从模板复制一份真实配置，填自己的应用凭据：
+
+```powershell
+Copy-Item feishu_bot.example.json data\feishu_bot.json
+notepad data\feishu_bot.json
+```
+
+`app_id` / `app_secret` 来自飞书开放平台的「企业自建应用」，要开长连接和消息权限。`data/` 整个目录被 `.gitignore` 排除，里面还会生成 `feishu_targets.json`（会话绑定）、`feishu_pending.json`、`feishu_reflections.jsonl`。也可以指定到别处：`WK_FEISHU_CONFIG=d:\cfg\feishu_bot.json`。
+
+起机器人：`python feishu_bot.py`。它是独立入口，不依赖 Node 那套。
+
+## 提示词与规则：仓库只带最小示例
+
+这个运行时的人格、口吻、专项流程全是外部注入的提示词，不是代码逻辑。开发时用的那一整套（个人称呼、人设、思维方法、十几个专项原稿）属于私人设定，没随仓库发布；仓库里 `PERSON.md`、`DIALOG.md`、`解蔽.md` 只放通用模板，`rules/` 只留一份 `AGENTS.md` 示例，说明格式怎么组织。
+
+装配方式三条：
+
+1. **规则目录**：`main.mjs` 用 `WK_RULES_DIR`（默认 `./rules/`）定位，`modes.mjs` 启动时读 `AGENTS.md` 里那张「触发词 → 模式 → 原稿」表；表解析失败会回落到内置触发表，所以目录为空也能启动，只是专项模式读不到原稿。
+2. **原稿按需加载**：专项流程写成普通 `.txt` / `.md` 放在同目录（或子目录，表里写相对路径），只在命中触发词时读，不整包塞进系统提示。想加自己的模式，在 `modes.mjs` 的 `FALLBACK` 表或 `AGENTS.md` 里加一行触发词即可。
+3. **格式照抄示例**：`rules/AGENTS.md` 里那两行表格就是全部要求，改字就能用。
+
+`.gitignore` 已经把 `rules/*.txt`、`rules/*.md` 和 `rules/专项原稿/` 排除，只放行 `AGENTS.md`——你后来自己写的原稿不会被误提交。
+
+## 测试
+
+```powershell
+node --test
+```
+
+`*.test.mjs` 覆盖上下文窗口、轮次上限、审批线、分支、压缩、终端渲染、飞书桥接、记忆启动、压力与折磨测试等。测试默认用 mock 模型，不花额度，需要 `WK_TEST_PROJECT` 之类环境变量的用例会自己建临时目录。部分用例依赖 Windows 终端行为。
+
+## 仓库里没有的东西
+
+这些在开发者的机器上存在，但被有意排除，不属于开源部分：`模型.txt`（密钥）、`data/`（会话库、记忆库、飞书绑定、反思记录）、`一拍书稿/`（真实书稿与创作账本）、`一拍工程/`（画布工程与自动备份）、`建模/`（建模素材与打包产物）、`动画/`（分镜与提示词草稿）、`yipai/text_model.json`（个人模型配置）、`yipai/直接口喷构思.txt` 与 `yipai/故事梗概表.json`（私人构思）、`yipai/cognition/交付证据/`（运行证据与音频）、`yipai/验收运行报告*`（含本机路径的运行记录）、`rules/` 下的个人原稿（仓库只带 `AGENTS.md` 示例，`PERSON.md`、`DIALOG.md`、`解蔽.md` 也是通用模板，不是开发者私人版本）、`skills/getnote-*`（个人笔记技能）、两套记忆压测的 `.json` / `.md` 报告（含本机实测细节）、`node_modules/`、`__pycache__/`。你的数据只会在你配置之后、你自己的机器上生成。
+
+## 已知限制
+
+代码按个人长期自用的习惯演进，工程化程度不一致：部分模块的注释密度、错误处理和测试覆盖差别很大；`main.mjs`、`terminal.mjs`、`weekend-torture.test.mjs` 都是几百上千行的单体文件；路径和终端渲染假定 Windows；一拍的语义红线依赖模型识别而不是确定性规则。当作可读的实现参考和能跑起来的工作台来用，别当成生产级框架。
+
+## 许可
+
+MIT，见 `LICENSE`。

@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "checks": [
+    {
+      "id": "goal",
+      "name": "目标未漂移",
+      "rule": "修改前后 goal 相同，除非作者明确改目标"
+    },
+    {
+      "id": "facts",
+      "name": "事实与推测分离",
+      "rule": "observation/evidence 有来源，hypothesis 标状态"
+    },
+    {
+      "id": "edges",
+      "name": "关系可解释",
+      "rule": "每条关键边有 basis，条件不当结论"
+    },
+    {
+      "id": "alternative",
+      "name": "考虑替代路线",
+      "rule": "至少记录一个可行替代或说明为何没有实质分歧"
+    },
+    {
+      "id": "prediction",
+      "name": "先预测再验证",
+      "rule": "未验证结论不得标为成立"
+    },
+    {
+      "id": "diff",
+      "name": "单变量可追踪",
+      "rule": "分支间记录至少一个改变项"
+    },
+    {
+      "id": "boundary",
+      "name": "适用边界",
+      "rule": "结论附适用条件和失效条件"
+    },
+    {
+      "id": "restore",
+      "name": "可回退",
+      "rule": "每个 take 有 parent，失败分支不覆盖正式版"
+    }
+  ]
+}

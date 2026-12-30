@@ -1,0 +1,108 @@
+{
+  "id": "thinking",
+  "name": "思维工程",
+  "version": 2,
+  "labels": {
+    "book": "主题",
+    "chapter": "问题分支",
+    "beat": "概念节点",
+    "take": "候选思路"
+  },
+  "layers": {
+    "goal": {
+      "type": "string"
+    },
+    "observation": {
+      "type": "string"
+    },
+    "question": {
+      "type": "string"
+    },
+    "definition": {
+      "type": "string"
+    },
+    "assumption": {
+      "type": "string"
+    },
+    "hypothesis": {
+      "type": "string"
+    },
+    "evidence": {
+      "type": "array"
+    },
+    "constraint": {
+      "type": "array"
+    },
+    "prediction": {
+      "type": "string"
+    },
+    "experiment": {
+      "type": "object"
+    },
+    "result": {
+      "type": "string"
+    },
+    "counterexample": {
+      "type": "array"
+    },
+    "boundary": {
+      "type": "string"
+    },
+    "conclusion": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    }
+  },
+  "edges": [
+    "支持",
+    "反驳",
+    "依赖",
+    "替代",
+    "冲突",
+    "类比",
+    "包含",
+    "条件",
+    "验证",
+    "推翻",
+    "重组"
+  ],
+  "ledgers": {
+    "问题定义": [
+      "目标",
+      "问题",
+      "范围"
+    ],
+    "假设清单": [
+      "假设",
+      "依据",
+      "反例",
+      "状态"
+    ],
+    "验证记录": [
+      "假设",
+      "预测",
+      "观察",
+      "结果",
+      "边界"
+    ],
+    "思维经验": [
+      "触发",
+      "操作",
+      "结果",
+      "适用条件"
+    ]
+  },
+  "operators": [
+    "locate",
+    "decompose",
+    "connect",
+    "replace",
+    "fork",
+    "verify",
+    "rollback",
+    "recombine"
+  ],
+  "workflow": "discovery"
+}

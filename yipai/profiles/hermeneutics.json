@@ -1,0 +1,101 @@
+{
+  "id": "hermeneutics",
+  "version": 1,
+  "name": "原典内证解析",
+  "labels": {
+    "book": "原典",
+    "chapter": "章",
+    "beat": "原文单元",
+    "take": "解读版本"
+  },
+  "layers": {
+    "original": {
+      "type": "string"
+    },
+    "term": {
+      "type": "string"
+    },
+    "definition": {
+      "type": "string"
+    },
+    "predicate": {
+      "type": "string"
+    },
+    "attribute": {
+      "type": "string"
+    },
+    "condition": {
+      "type": "string"
+    },
+    "symbol": {
+      "type": "string"
+    },
+    "inference": {
+      "type": "string"
+    },
+    "alternative": {
+      "type": "string"
+    },
+    "unknown": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "location": {
+      "type": "object"
+    },
+    "relation": {
+      "type": "array"
+    },
+    "parallel": {
+      "type": "array"
+    },
+    "counterexample": {
+      "type": "array"
+    }
+  },
+  "edges": [
+    "明定",
+    "为象",
+    "为用",
+    "配合",
+    "类比",
+    "相反",
+    "条件",
+    "互证",
+    "限制"
+  ],
+  "ledgers": {
+    "概念索引": [
+      "词",
+      "原句",
+      "位置"
+    ],
+    "对应关系": [
+      "两端",
+      "关系",
+      "依据"
+    ],
+    "异解与疑文": [
+      "疑处",
+      "候选解释",
+      "反证"
+    ],
+    "内证复核": [
+      "判断",
+      "对照章",
+      "边界"
+    ]
+  },
+  "policy": {
+    "材料": "只用指定底本。保存原字、缺字和异文，不默校。",
+    "关系": "区分象、用、同名、相类与等同。记录原句位置，读者归纳不当作者定义。",
+    "状态": [
+      "明示",
+      "推断",
+      "未决"
+    ],
+    "验证": "先找相合语句，再找限制语句。书内互证不证明现实效果。"
+  }
+}

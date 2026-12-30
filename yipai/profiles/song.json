@@ -1,0 +1,103 @@
+{
+  "id": "song",
+  "name": "词曲一体",
+  "labels": {
+    "book": "歌曲",
+    "chapter": "乐段",
+    "beat": "乐句"
+  },
+  "layers": {
+    "lyrics": {
+      "type": "string"
+    },
+    "image": {
+      "name": "image",
+      "type": "string"
+    },
+    "emotion": {
+      "name": "emotion",
+      "type": "string"
+    },
+    "rhyme": {
+      "type": "string"
+    },
+    "melody": {
+      "type": "array"
+    },
+    "chords": {
+      "type": "array"
+    },
+    "rhythm": {
+      "type": "array"
+    },
+    "stress": {
+      "type": "array"
+    },
+    "breath": {
+      "type": "array"
+    },
+    "syllables": {
+      "type": "integer"
+    },
+    "hook": {
+      "type": "boolean"
+    },
+    "subtext": {
+      "type": "string"
+    },
+    "bass": {
+      "type": "array"
+    },
+    "instrument": {
+      "type": "string"
+    },
+    "expression": {
+      "type": "string"
+    }
+  },
+  "edges": [
+    "重复",
+    "呼应",
+    "递进",
+    "转折",
+    "解决"
+  ],
+  "version": 1,
+  "ledgers": {
+    "创作主题": [
+      "主题",
+      "情绪",
+      "意象"
+    ],
+    "段落编排": [
+      "段落",
+      "作用",
+      "衔接"
+    ],
+    "修改记录": [
+      "版本",
+      "理由"
+    ],
+    "唱词": [
+      "歌词",
+      "韵脚",
+      "换气"
+    ],
+    "乐谱": [
+      "乐段",
+      "动机",
+      "和弦",
+      "节拍"
+    ]
+  },
+  "settings": {
+    "bpm": 80,
+    "key": "C",
+    "mode": "major",
+    "time_signature": [
+      4,
+      4
+    ],
+    "ticks_per_quarter": 480
+  }
+}

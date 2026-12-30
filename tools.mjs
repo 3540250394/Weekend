@@ -1,0 +1,346 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import {createHash} from 'node:crypto'
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
+import {cliHub,formatHubResult,classifyRisk,CLI_HUB_ACTIONS} from './src/cli-hub.mjs'
+import {CODEX_TOOL_SPECS,CODEX_TOOL_NAMES,validateCodexToolCall,attachCodexTools} from './codex-tools.mjs'
+import {resolvePermissions} from './src/approval.mjs'
+const execFileAsync=promisify(execFile)
+const MAX_READ=65536
+const DEFAULT_PERMS={read:'allow',write:'ask',command:'ask',network:'deny',room:'allow',member:'allow',delegate:'allow',agent:'allow',action:'allow',send_message:'allow',task_stop:'allow',task_list:'allow'}
+// 白名单命令：固定可执行文件与固定参数；不接受任意 shell。
+const COMMANDS={ 'node-version':{run:()=>[process.execPath,['--version']],label:'node --version'} }
+export const TOOL_SPECS=[
+ {name:'list',args:['path?']},
+ {name:'read',args:['path','offset?','limit?']},
+ {name:'search',args:['path','query','dir?']},
+ {name:'write',args:['path','text']},
+ {name:'edit',args:['path','old','new']},
+ {name:'patch',args:['path','edits']},
+ {name:'command',args:['name']},
+ {name:'read_result',args:['ref','offset?','limit?']},
+ {name:'room',args:['action','name?']},
+ {name:'member',args:['action','name','role?']},
+ {name:'delegate',args:['name','task']},
+ {name:'agent',args:['description','prompt','subagent_type?','name?','run_in_background?','isolation?','cwd?']},
+ {name:'send_message',args:['to','message']},
+ {name:'task_stop',args:['task_id']},
+ {name:'task_list',args:[]},
+ {name:'action',args:['name','args?']},
+ {name:'cli_hub',args:['action','name?','args?']},
+ {name:'ask_user',args:['questions?','question?','options?','header?','multiSelect?']},
+ ...CODEX_TOOL_SPECS,
+]
+export function canonicalToolName(name){return ['AskUserQuestion','ask_user_question','ask-user-question'].includes(name)?'ask_user':name}
+const ROOM_ACTIONS=new Set(['list','open','create','private'])
+const MEMBER_ACTIONS=new Set(['list','create','assign'])
+const sha=s=>createHash('sha256').update(s).digest('hex').slice(0,16)
+const TOOL_NAMES=new Set(TOOL_SPECS.map(t=>t.name))
+// 参数严格校验：结构不符或字段不完整直接报错，不执行副作用（不完整参数不得触达宿主）。
+export function validateToolCall(q){
+ if(!q||typeof q!=='object'||Array.isArray(q))throw Error('工具调用必须是 JSON 对象')
+ if(typeof q.tool==='string')q.tool=canonicalToolName(q.tool)
+ if(typeof q.tool!=='string'||!TOOL_NAMES.has(q.tool))throw Error('未知工具')
+ if(CODEX_TOOL_NAMES.has(q.tool))return validateCodexToolCall(q)
+ const s=x=>typeof x==='string'&&x.length>0
+ if(['list'].includes(q.tool)&&q.path!==undefined&&typeof q.path!=='string')throw Error('参数不完整：path')
+ if(['read','write','edit','patch'].includes(q.tool)&&(!s(q.path)))throw Error('参数不完整：path')
+ if(q.tool==='read'&&(q.offset!==undefined&&(!Number.isSafeInteger(q.offset)||q.offset<0)||q.limit!==undefined&&(!Number.isSafeInteger(q.limit)||q.limit<1||q.limit>20000)))throw Error('参数不完整：offset/limit')
+ if(q.tool==='write'&&typeof q.text!=='string')throw Error('参数不完整：text')
+ if(q.tool==='edit'&&(!s(q.old)||typeof q.new!=='string'))throw Error('参数不完整：old/new')
+ if(q.tool==='patch'&&(!Array.isArray(q.edits)||!q.edits.length||q.edits.some(e=>!e||!s(e.old)||typeof e.new!=='string')))throw Error('参数不完整：edits')
+ if(q.tool==='search'&&(!s(q.path)||!s(q.query)))throw Error('参数不完整：path/query')
+ if(q.tool==='command'&&!s(q.name))throw Error('参数不完整：name')
+ if(q.tool==='read_result'&&!s(q.ref))throw Error('参数不完整：ref')
+ if(q.tool==='room'&&(!ROOM_ACTIONS.has(q.action)||(q.action!=='list'&&q.action!=='private'&&!s(q.name))))throw Error('参数不完整：room action/name')
+ if(q.tool==='room'&&q.members!==undefined&&(!Array.isArray(q.members)||q.members.some(x=>!s(x))))throw Error('参数不完整：members')
+ if(q.tool==='member'&&(!MEMBER_ACTIONS.has(q.action)||(q.action!=='list'&&!s(q.name))))throw Error('参数不完整：member action/name')
+ if(q.tool==='member'&&q.action==='create'&&!s(q.role))throw Error('参数不完整：role')
+ if(q.tool==='delegate'&&(!s(q.name)||!s(q.task)))throw Error('参数不完整：delegate name/task')
+ if(q.tool==='agent'&&(!s(q.description)||!s(q.prompt)))throw Error('参数不完整：agent description/prompt')
+ if(q.tool==='agent'&&q.isolation!==undefined&&!['worktree','remote'].includes(q.isolation))throw Error('参数不完整：isolation')
+ if(q.tool==='agent'&&q.run_in_background!==undefined&&typeof q.run_in_background!=='boolean')throw Error('参数不完整：run_in_background')
+ if(q.tool==='send_message'&&(!s(q.to)||!s(q.message)))throw Error('参数不完整：send_message to/message')
+ if(q.tool==='task_stop'&&!s(q.task_id))throw Error('参数不完整：task_stop task_id')
+ if(q.tool==='action'&&!s(q.name))throw Error('参数不完整：action name')
+ if(q.tool==='ask_user'){
+  if(q.questions!==undefined){
+   if(!Array.isArray(q.questions)||!q.questions.length||q.questions.length>4)throw Error('ask_user questions 需要 1-4 个问题')
+   if(q.questions.some(x=>!x||typeof x!=='object'||!s(String(x.question||''))))throw Error('ask_user 每个问题都需要非空 question')
+  }else if(!s(q.question))throw Error('参数不完整：ask_user question')
+ }
+ if(q.tool==='action'&&q.args!==undefined&&typeof q.args!=='string')throw Error('参数不完整：action args')
+ if(q.tool==='cli_hub'){
+  if(!CLI_HUB_ACTIONS.includes(q.action))throw Error('参数不完整：cli_hub action')
+  if(q.name!==undefined&&typeof q.name!=='string')throw Error('参数不完整：cli_hub name')
+  if(q.args!==undefined&&!(typeof q.args==='string'||Array.isArray(q.args)))throw Error('参数不完整：cli_hub args')
+ }
+ return true
+}
+export function tools(root,approve=async()=>{},opts={}){
+ root=fs.realpathSync(root)
+ // 动态权限（函数）每次判定实时取，/ask 中途切档立刻生效；静态对象档预计算，热路径零额外分配。
+ const dynPerms=typeof opts.permissions==='function'?opts.permissions:null
+ const perms={...DEFAULT_PERMS,...(dynPerms?{}:(opts.permissions||{}))},results=opts.results||null,now=opts.now||Date.now
+ const fsp=fs.promises,decoder=new TextDecoder('utf8',{fatal:true,ignoreBOM:true})
+ const readCache=new Map() // realpath -> {mtimeMs,size,text}，外部修改按 mtime/size 自动失效
+ const realCache=new Map() // cleanPath -> {real,ino}：已验证非符号链接的真实路径，命中后省掉 realpath 系统调用
+ const allowed=(k)=>{const p=(dynPerms?resolvePermissions(dynPerms)[k]:perms[k]);if(p==='allow')return true;if(p==='deny')throw Error('权限拒绝：'+k);return 'ask'}
+ // 额外只读根（来自访问权限配置）：只放行读/列/搜，写操作永远锁在工作根内。
+ const extraRoots=(Array.isArray(opts.extraRoots)?opts.extraRoots:typeof opts.extraRoots==='function'?opts.extraRoots():[]).map(x=>{try{return fs.realpathSync(x)}catch{return null}}).filter(Boolean)
+ const insideExtra=p=>extraRoots.some(base=>{const r=path.relative(base,p);return r!==''&&!r.startsWith('..')&&!path.isAbsolute(r)})
+ function locateExtra(name){
+  if(!extraRoots.length)return null
+  const raw=String(name||'').replace(/\\/g,'/')
+  if(!raw||raw.includes('\0'))return null
+  const isAbs=/^(?:[a-zA-Z]:[\\/]|[\\/]{2}|[\\/])/.test(raw)
+  const segs=raw.split('/').filter(x=>x&&x!=='.')
+  if(segs.some(x=>x.startsWith('.')))return null
+  if(isAbs||segs.includes('..')){
+   const f=path.resolve(root,raw)
+   if(!insideExtra(f))return null
+   let real;try{real=fs.realpathSync(f)}catch{return {file:f,real:f,exists:false}}
+   return insideExtra(real)?{file:f,real,exists:true}:null
+  }
+  let missing=null
+  for(const base of extraRoots){
+   const f=path.resolve(base,...segs)
+   if(!insideExtra(f))continue
+   let real;try{real=fs.realpathSync(f)}catch{missing??={file:f,real:f,exists:false};continue}
+   if(insideExtra(real))return {file:f,real,exists:true}
+  }
+  return missing
+ }
+ // 允许工作目录内的绝对路径；先折算成相对路径，后续越界/隐藏/密钥等规则完全一致
+ function relativize(name){
+  if(typeof name!=='string'||!name)throw Error('路径不可用')
+  if(!/^(?:[a-zA-Z]:[\\/]|[\\/]{2}|[\\/])/.test(name))return name
+  const rel=path.relative(root,path.resolve(name))
+  if(rel.startsWith('..')||path.isAbsolute(rel))throw Error('越界或链接')
+  return rel
+ }
+ // 归一化 '.' 与 './'：'.' 代表工作区根目录，'./sub' 等价 'sub'；其余隐藏项/越界/敏感目录一律拒绝
+ function cleanSegs(name){
+  const rel=relativize(name)
+  const segs=rel.replace(/\\/g,'/').split('/').filter(x=>x&&x!=='.')
+  for(const x of segs){
+   if(x.startsWith('.')||x==='..'||/[:\x00-\x1f]|[ .]$/.test(x)||/^(data|node_modules|credentials|secrets?)(\.|$)/i.test(x)||/^(?:[a-zA-Z]:|\/\/|\\\\)/.test(x))throw Error('路径不可用')
+  }
+  return {segs,clean:segs.join('/')}
+ }
+ function locate(name,opts={}){
+  try{return locateInner(name,opts)}catch(e){
+   if(opts.create||!['路径不可用','越界或链接'].includes(e.message))throw e
+   const ex=locateExtra(name);if(ex)return ex
+   throw e
+  }
+ }
+ function locateInner(name,{create=false}={}){
+  const {segs}=cleanSegs(name)
+  const f=path.resolve(root,...segs),rel=path.relative(root,f)
+  if(rel.startsWith('..')||path.isAbsolute(rel))throw Error('越界或链接')
+  let real
+  try{real=fs.realpathSync(f)}catch(e){if(!create||e.code!=='ENOENT')throw Error('越界或链接');const dir=fs.realpathSync(path.dirname(f));const r2=path.relative(root,dir);if(r2.startsWith('..')||path.isAbsolute(r2))throw Error('越界或链接');return {file:f,real:f,exists:false}}
+  if(real!==f){if(!create||fs.existsSync(real))throw Error('越界或链接');return {file:f,real:f,exists:false}}
+  return {file:f,real,exists:true}
+ }
+ async function locateAsync(name,opts={}){
+  try{return await locateAsyncInner(name,opts)}catch(e){
+   if(opts.create||!['路径不可用','越界或链接'].includes(e.message))throw e
+   const ex=locateExtra(name);if(ex)return ex
+   throw e
+  }
+ }
+ async function locateAsyncInner(name,{create=false,st=null}={}){
+  const {segs,clean}=cleanSegs(name)
+  const f=path.resolve(root,...segs),rel=path.relative(root,f)
+  if(rel.startsWith('..')||path.isAbsolute(rel))throw Error('越界或链接')
+  const cached=clean?realCache.get(clean):null
+  if(cached){
+   try{
+    st=st||await fsp.stat(cached.real)
+    if(st.ino===cached.ino)return {file:cached.real,real:cached.real,exists:true,st}
+   }catch{}
+   realCache.delete(clean)
+  }
+  try{
+   const real=await fsp.realpath(f)
+   if(real!==f){if(!create)throw Error('越界或链接');try{await fsp.access(real);throw Error('越界或链接')}catch(e){if(e.message==='越界或链接')throw e}return {file:f,real:f,exists:false}}
+   if(clean){st=st||await fsp.stat(real);realCache.set(clean,{real,ino:st.ino});if(realCache.size>500)realCache.delete(realCache.keys().next().value)}
+   st=st||await fsp.stat(real)
+   return {file:f,real,exists:true,st}
+  }catch(e){
+   if(e.message==='越界或链接')throw e
+   if(!create||e.code!=='ENOENT')throw Error('越界或链接')
+   const dir=await fsp.realpath(path.dirname(f)),r2=path.relative(root,dir)
+   if(r2.startsWith('..')||path.isAbsolute(r2))throw Error('越界或链接')
+   return {file:f,real:f,exists:false}
+  }
+ }
+ function validStat(f,st){
+  if(!st.isFile()||st.nlink!==1||st.size>MAX_READ||/\.(pem|key|pfx|db|sqlite)$/i.test(f))throw Error('只读普通 UTF-8 文本，最大64 KiB')
+ }
+ function readRaw(name){
+  const loc=locate(name),f=loc.real,st=fs.statSync(f)
+  validStat(f,st)
+  const raw=fs.readFileSync(f);if(raw.includes(0))throw Error('二进制文件')
+  try{return {text:new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(raw),f}}catch{throw Error('只读普通 UTF-8 文本，最大64 KiB')}
+ }
+ async function readTextFile(f,soft=false,st=null){
+  try{
+   st=st||await fsp.stat(f)
+   if(!st.isFile()||st.nlink!==1||st.size>MAX_READ||/\.(pem|key|pfx|db|sqlite)$/i.test(f))throw Error('只读普通 UTF-8 文本，最大64 KiB')
+   const hit=readCache.get(f)
+   if(hit&&hit.mtimeMs===st.mtimeMs&&hit.size===st.size)return {text:hit.text,f}
+   const raw=await fsp.readFile(f)
+   if(raw.includes(0))throw Error('二进制文件')
+   const text=decoder.decode(raw)
+   if(readCache.size>=200)readCache.delete(readCache.keys().next().value)
+   readCache.set(f,{mtimeMs:st.mtimeMs,size:st.size,text})
+   return {text,f}
+  }catch(e){if(soft)return null;throw e}
+ }
+ function clip(text){return text.length>12000?text.slice(0,12000):text}
+ async function checkPerm(kind,detail,signal){
+  const p=allowed(kind)
+  if(p==='ask'){
+   const ok=await approve(detail,signal)
+   if(ok===false)throw Error('操作未获批准，未执行')
+   return ok
+  }
+  return undefined
+ }
+ function visibleEntries(entries){
+  return entries.filter(x=>!x.name.startsWith('.')&&!/^(data|node_modules|credentials|secrets?)(\.|$)/i.test(x.name))
+ }
+ function formatDirEntries(entries){
+  return entries.slice(0,200).map(x=>x.isDirectory()?x.name+'/':x.name).join('\n')
+ }
+ function listDir(rel){
+  const base=rel?locate(rel).real:root,st=fs.statSync(base)
+  if(!st.isDirectory())throw Error('不是目录')
+  return formatDirEntries(visibleEntries(fs.readdirSync(base,{withFileTypes:true})))
+ }
+ async function listDirAsync(rel){
+  const base=rel?locate(rel).real:root
+  let real
+  try{real=await fsp.realpath(base)}catch{throw Error('路径不可用')}
+  const st=await fsp.stat(real)
+  if(!st.isDirectory())throw Error('不是目录')
+  return formatDirEntries(visibleEntries(await fsp.readdir(real,{withFileTypes:true})))
+ }
+ const yieldLoop=()=>new Promise(r=>setImmediate(r))
+ async function searchDirAsync(base,rel,query,out,seen){
+  let stack=[{base,rel}]
+  while(stack.length&&seen.files<50&&out.length<200){
+   const cur=stack.pop()
+   let entries
+   try{entries=visibleEntries(await fsp.readdir(cur.base,{withFileTypes:true}))}catch{continue}
+   for(const x of entries){
+    if(seen.files>=50||out.length>=200)break
+    const full=path.join(cur.base,x.name),r=cur.rel?cur.rel+'/'+x.name:x.name
+    if(x.isDirectory()){stack.push({base:full,rel:r});continue}
+    if(!x.isFile())continue
+    const got=await readTextFile(full,true)
+    seen.files++
+    if(!got)continue
+    got.text.split(/\r?\n/).forEach((l,i)=>{if(out.length<200&&l.includes(query))out.push(`${r}:${i+1}: ${l}`)})
+    if(seen.files%8===0)await yieldLoop() // 主动让出事件循环，搜索再猛也不卡打字机
+   }
+  }
+ }
+ const tick=async signal=>{if(signal)signal.throwIfAborted()}
+ const run=async (q,signal)=>{
+  signal?.throwIfAborted?.()
+  validateToolCall(q)
+  if(q.tool==='list'){await checkPerm('read','列出目录 '+root,signal);await tick(signal);return listDirAsync(q.path)}
+  if(q.tool==='command'){
+   const c=COMMANDS[q.name];if(!c)throw Error('仅允许 '+Object.keys(COMMANDS).join('/'))
+   await checkPerm('command','运行 '+c.label,signal);await tick(signal)
+   return (await execFileAsync(...c.run(),{cwd:root,env:{},signal,timeout:5000,maxBuffer:4096})).stdout.trim()
+  }
+  if(q.tool==='cli_hub'){
+   allowed('command')
+   const args=Array.isArray(q.args)?q.args:String(q.args||'').trim()?String(q.args).split(/\s+/):[]
+   const label='cli-hub '+[q.action,q.name,...args].filter(Boolean).join(' ')
+   const risk=classifyRisk(q.action,args)
+   if(risk==='danger')return formatHubResult({action:q.action,risk,command:label,output:'危险操作，已拦下；需用户明确确认后才可执行'})
+   if(risk==='caution')await checkPerm('command',label+'（风险 caution）',signal)
+   await tick(signal)
+   const r=await cliHub({action:q.action,name:q.name||'',args,cwd:root,signal})
+   return formatHubResult(r)
+  }
+  if(q.tool==='ask_user'){
+   if(typeof opts.askUser!=='function')throw Error('提问面板未连接')
+   const out=await opts.askUser(q,signal)
+   return typeof out==='string'?out:JSON.stringify(out)
+  }
+  if(q.tool==='read_result'){
+   if(!results||typeof results.get!=='function')throw Error('结果库不可用')
+   const full=results.get(q.ref);if(full==null)throw Error('找不到结果引用：'+q.ref)
+   const off=q.offset??0,lim=q.limit??12000
+   return JSON.stringify({ref:q.ref,total:full.length,offset:off,result:full.slice(off,off+lim),nextOffset:off+lim<full.length?off+lim:null})
+  }
+  if(q.tool==='read'){
+   await checkPerm('read','读取 '+q.path,signal);await tick(signal)
+   const loc=await locateAsync(q.path)
+   const text=(await readTextFile(loc.real,false,loc.st)).text
+   if(q.offset!==undefined||q.limit!==undefined){const off=q.offset??0,lim=q.limit??12000;return JSON.stringify({path:q.path,total:text.length,offset:off,result:text.slice(off,off+lim),nextOffset:off+lim<text.length?off+lim:null})}
+   return text
+  }
+  if(q.tool==='search'){
+   await checkPerm('read','搜索 '+q.path,signal);await tick(signal)
+   let loc,st
+   try{loc=await locateAsync(q.path);st=loc.st||await fsp.stat(loc.real)}catch{throw Error('路径不可用')}
+   if(st.isDirectory()){
+    const out=[],seen={files:0},relLabel=path.relative(root,loc.real).split(path.sep).join('/')
+    await searchDirAsync(loc.real,relLabel,q.query,out,seen)
+    return out.join('\n')||'无匹配'
+   }
+   const text=(await readTextFile(loc.real)).text
+   return text.split(/\r?\n/).flatMap((l,i)=>l.includes(q.query)?[`${i+1}: ${l}`]:[]).join('\n')||'无匹配'
+  }
+  if(q.tool==='write'){
+   const wpath=relativize(q.path)
+   if(wpath.split(/[\\/]/).some(x=>/^(data|node_modules|credentials|secrets?)(\.|$)/i.test(x)))throw Error('路径不可用')
+   const loc=locate(wpath,{create:true})
+   if(loc.exists)throw Error('文件已存在，请用 edit/patch 精确修改')
+   if(Buffer.byteLength(q.text)>MAX_READ)throw Error('文件超过64 KiB')
+   await checkPerm('write',`新建 ${q.path}\n+ ${q.text.slice(0,300)}`,signal);await tick(signal)
+   readCache.delete(loc.real);realCache.delete(cleanSegs(wpath).clean)
+   try{await fsp.writeFile(loc.file,q.text,{flag:'wx'})}catch(e){if(e.code==='EEXIST')throw Error('目标已存在，未写入');throw e}
+   return `已新建 ${q.path}（${Buffer.byteLength(q.text)} 字节）`
+  }
+  if(q.tool==='edit'||q.tool==='patch'){
+   const edits=q.tool==='edit'?[{old:q.old,new:q.new}]:q.edits
+   const before=readRaw(q.path),text=before.text,ver=sha(text)
+   if(text.length>MAX_READ)throw Error('文件超过64 KiB')
+   let result=text
+   for(const e of edits){
+    if(result.indexOf(e.old)<0||result.indexOf(e.old)!==result.lastIndexOf(e.old))throw Error('旧文必须唯一匹配')
+    result=result.replace(e.old,()=>e.new)
+   }
+   if(Buffer.byteLength(result)>MAX_READ)throw Error('修改后超过64 KiB')
+   const diff=edits.map(e=>`- ${e.old.slice(0,200)}\n+ ${e.new.slice(0,200)}`).join('\n')
+   await checkPerm('write',`修改 ${q.path}（版本 ${ver}，有效期 120 秒）\n${diff}`,signal);await tick(signal)
+   if(readRaw(q.path).text!==text)throw Error('原文件已变化，未写入')
+   const f=before.f,backup=f+'.wk-'+Date.now()+'.bak'
+   await fsp.copyFile(f,backup,fs.constants.COPYFILE_EXCL)
+   await fsp.writeFile(f,result)
+   readCache.delete(f);realCache.delete(cleanSegs(q.path).clean)
+   return `已修改，备份 ${path.basename(backup)}（版本 ${sha(result)}）`
+  }
+  if(q.tool==='room'||q.tool==='member'||q.tool==='delegate'||q.tool==='agent'||q.tool==='action'||q.tool==='send_message'||q.tool==='task_stop'||q.tool==='task_list'){
+   const host=opts.host
+   if(!host||typeof host[q.tool]!=='function')throw Error('宿主能力未连接：'+q.tool)
+   if(['room','member','delegate','agent'].includes(q.tool))await checkPerm(q.tool,`${q.tool} ${q.action||q.name||q.description||''}`,signal)
+   await tick(signal)
+   const out=await host[q.tool](q,signal)
+   return typeof out==='string'?out:JSON.stringify(out)
+  }
+  throw Error('未知工具')
+ }
+ // Codex 5 工具叠在原 execute 之上：非 Codex 调用原样走周末原生沙箱
+ return attachCodexTools(run,{root,approve,opts})
+}

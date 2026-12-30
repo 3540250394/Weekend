@@ -1,0 +1,74 @@
+{
+  "id": "music",
+  "name": "作曲",
+  "labels": {
+    "book": "乐曲",
+    "chapter": "乐段",
+    "beat": "乐句"
+  },
+  "settings": {
+    "bpm": 80,
+    "key": "C",
+    "mode": "major",
+    "time_signature": [
+      4,
+      4
+    ],
+    "ticks_per_quarter": 480
+  },
+  "layers": {
+    "melody": {
+      "type": "array"
+    },
+    "chords": {
+      "type": "array"
+    },
+    "bass": {
+      "type": "array"
+    },
+    "rhythm": {
+      "type": "array"
+    },
+    "lyrics": {
+      "type": "string"
+    },
+    "expression": {
+      "type": "string"
+    },
+    "instrument": {
+      "type": "string"
+    }
+  },
+  "edges": [
+    "重复",
+    "模进",
+    "变奏",
+    "对答",
+    "过渡",
+    "终止",
+    "解决"
+  ],
+  "version": 1,
+  "ledgers": {
+    "创作主题": [
+      "主题",
+      "情绪",
+      "意象"
+    ],
+    "段落编排": [
+      "段落",
+      "作用",
+      "衔接"
+    ],
+    "修改记录": [
+      "版本",
+      "理由"
+    ],
+    "乐谱": [
+      "乐段",
+      "动机",
+      "和弦",
+      "节拍"
+    ]
+  }
+}
