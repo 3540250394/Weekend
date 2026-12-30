@@ -330,6 +330,64 @@ test('HUD：整任务时长不再冒充思考时长，阶段耗时与总时长�
  }finally{close()}
 })
 
+test('HUD：收尾后熄灯，迟到的用量/工具事件不再把「思考中」点亮',()=>{
+ const {term,close}=hudTerm()
+ try{
+  const startedAt=Date.now()-498000
+  term.setRunStats({active:true,startedAt,tokens:13600,estimated:true,streaming:true})
+  assert.equal(term.runStats.active,true)
+  term.endRun()
+  assert.equal(term.runStats.active,false,'收尾后必须熄灯')
+  assert.deepEqual(term.toolCounts,{read:0,search:0},'工具计数行一起清掉')
+  assert.deepEqual(term.toolFeed,[])
+  // 迟到事件：最后一包用量、工具的 end —— 不许重开 HUD
+  term.setRunStats({active:true,tokens:13700,estimated:true,streaming:false})
+  assert.equal(term.runStats.active,false,'收尾后没有新 startedAt 的事件一律忽略')
+  term.setRunStats({active:true,startedAt,tokens:13700,estimated:true,streaming:false})
+  assert.equal(term.runStats.active,false,'同一轮的旧 startedAt 也不能把它叫醒')
+  // 新回合（新 startedAt）正常开灯
+  term.setRunStats({active:true,startedAt:Date.now()})
+  assert.equal(term.runStats.active,true)
+ }finally{close()}
+})
+
+test('输入框：回合收尾后动态区不再挂「思考中 / 读取 N 个文件」，提示符正常回来',()=>{
+ const {term,close}=hudTerm()
+ try{
+  term.setRunStats({active:true,startedAt:Date.now()-5000,tokens:900,estimated:true,streaming:false})
+  term.toolCounts={read:2,search:0}
+  term.renderInput()
+  const frame1=(term._frameLines||[]).join('\n')
+  assert.ok(frame1.includes('思考中'),'跑着的时候 HUD 应该在: '+JSON.stringify(frame1))
+  assert.ok(frame1.includes('读取 2 个文件'),'跑着的时候工具计数行应该在')
+  term.endRun()
+  const frame2=(term._frameLines||[]).join('\n')
+  assert.ok(!frame2.includes('思考中'),'收尾后不许再留思考中: '+JSON.stringify(frame2))
+  assert.ok(!frame2.includes('读取 2 个文件'),'收尾后不许再留工具计数行: '+JSON.stringify(frame2))
+  assert.ok(frame2.includes('私聊 > '),'提示符要回到动态区: '+JSON.stringify(frame2))
+  // 收尾后再来一包迟到的用量事件，动态区也不许重新长出 HUD
+  term.setRunStats({active:true,tokens:950,estimated:true,streaming:false})
+  const frame3=(term._frameLines||[]).join('\n')
+  assert.ok(!frame3.includes('思考中'),'迟到事件不许把 HUD 叫回来: '+JSON.stringify(frame3))
+ }finally{close()}
+})
+
+test('新对话清屏：/new 之后旧聊天正文与回看记录一起清掉，只留新提示符',()=>{
+ const {term,close}=hudTerm()
+ try{
+  term.message('● 加菲猫\n  上一段聊天的正文，不该留到新会话里喵。')
+  assert.ok((term._frameLines||[]).join('\n').includes('上一段聊天')||term.transcript.length>0,'先确认旧内容在')
+  const before=term.transcript.length
+  assert.ok(before>0)
+  term.resetView()
+  assert.equal(term.transcript.length,0,'旧消息记录要清掉')
+  assert.equal(term.committedRows,0)
+  const frame=(term._frameLines||[]).join('\n')
+  assert.ok(!frame.includes('上一段聊天'),'清屏后屏上不许再有旧正文: '+JSON.stringify(frame))
+  assert.ok(frame.includes('私聊 > '),'要留新提示符')
+ }finally{close()}
+})
+
 test('HUD：工具执行十几秒不误报为模型停顿，真停顿才报',()=>{
  const {term,close}=hudTerm()
  try{

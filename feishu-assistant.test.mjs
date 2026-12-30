@@ -234,6 +234,22 @@ test('推送清洗：错误只留一句人话，启动横幅不进手机',()=>{
  assert.equal(tidyPush('[2/7] 我想读一封真正写给我们的信'),'我想读一封真正写给我们的信')
 })
 
+test('飞书问答：推的是答案原文，不是「收到我盯着」',()=>{
+ const h=harness()
+ h.a.start()
+ // 短答案：一条消息，正文就是答案本身
+ h.a.noteEvent('answer','先跑 node --check，再跑 terminal-render.test.mjs。')
+ assert.equal(h.pushed.length,1)
+ assert.match(h.pushed[0],/node --check/)
+ assert.doesNotMatch(h.pushed[0],/收到，我盯着/)
+ // 长答案：打包成 md 推文件，聊天里只留一句带字数的说明
+ h.a.noteEvent('answer','长答案开头。\n\n'+'正文'.repeat(600))
+ assert.equal(h.files.length,1,'长答案必须走 md 文件')
+ assert.match(h.files[0],/\.md$/)
+ assert.ok(h.pushed.some(t=>/太长没在聊天里铺/.test(t)),'要有一句说明告诉人去点文件')
+ h.a.stop()
+})
+
 test('内核：每小时上限触顶时，任务收工仍汇报、普通盯梢被挡',()=>{
  const h=harness()
  h.a.start()

@@ -169,6 +169,7 @@ export class Terminal extends EventEmitter{
     this.closed=false;this._timer=null
     this.toolFeed=[];this.toolCounts={read:0,search:0};this.taskTree=[];this.runStats=null;this.lanes=[]
     this.runTimer=null;this.turnVerbOffset=0;this.toolTurnExpandedDetails=false
+    this.runClosed=false;this.runClosedAt=0 // 收尾闸门：回合结束后迟到的用量/工具事件不许重开 HUD
     this._stageAt=0 // 当前阶段（等模型/跑工具/输出）起点：HUD 计时只报阶段耗时，不拿整任务时长冒充「思考中」
     this.modal=null // 会话选择器等模态列表：{title,all,items,query,index,onSelect,onCancel,empty}
     this.quiz=null;this.onQuizAnswer=null // 模型 ask_user 待答卡：{id,room,item,index,total,cursor,checked}
@@ -273,6 +274,17 @@ export class Terminal extends EventEmitter{
     this._lastFrame=null // 上一帧签名；帧内容不变就不再重复写 ANSI，避免非擦除型回显把每帧留成一行
     this._frameLines=null // 清可见屏后无基线，必须整帧重画
     this._write(`${OUT}H${OUT}J`)
+  }
+  // 开新对话前清屏：可定稿正文、滚动回看缓冲、动态区、选中引用一起抹掉，
+  // 只留新提示符。否则上一段聊天的正文会一直压在屏幕上，看着像没换会话。
+  resetView(banner=''){
+    this.transcript=[];this.transcriptChars=0
+    this.committedRows=0;this.dynamicRows=0;this.dynStart=1
+    this._frameLines=null;this._frameStart=0;this._lastFrame=null
+    try{this.recent.clear();this.selected=null}catch{}
+    if(this.ttty)this._write(`${OUT}H${OUT}2J${OUT}3J`)
+    if(banner){this._write(`${OUT}H`+clipDisplay(clean(banner),this.cols)+'\r\n');this.committedRows=1;this.dynStart=2}
+    if(this.ttty)this.renderInput()
   }
   // 打印带样式的永久行（欢迎语等），只追加，并把行数计入 committedRows
   printLines(lines){
@@ -462,6 +474,13 @@ export class Terminal extends EventEmitter{
     this.renderInput()
   }
   setRunStats(obj={}){
+    const o=obj||{}
+    // 收尾之后飞过来的迟到事件（模型最后一包用量、工具的 end）不许再把 HUD 点亮。
+    // 以前它们会把已经结束的回合重新标成「思考中（0s · 共 8m19s）」，输入框就被这两行顶掉。
+    if(o.active===true){
+      if(this.runClosed&&(o.startedAt==null||o.startedAt===this.runClosedAt))return
+      if(o.startedAt!=null&&o.startedAt!==this.runClosedAt)this.runClosed=false
+    }
     const wasActive=Boolean(this.runStats?.active)
     const prev=this.runStats
     this.runStats={active:false,startedAt:Date.now(),tokens:0,estimated:false,streaming:false,...(prev||{}),...(obj||{})}
@@ -485,6 +504,28 @@ export class Terminal extends EventEmitter{
     }else if(this.runStats.active===false){
       if(this.runTimer){clearInterval(this.runTimer);this.runTimer=null}
     }
+    if(this.ttty)this.renderInput()
+  }
+  // 新回合开灯：显式解除收尾闸门，免得同一毫秒开的两轮被当成上一轮的迟到事件
+  beginRun(startedAt=Date.now()){
+    this.runClosed=false;this.runClosedAt=0
+    this.setRunStats({active:true,startedAt,tokens:0,estimated:false,streaming:false,activity:''})
+  }
+  // 回合收尾：一次把 HUD、计时器、工具计数行、任务树、流式预览全熄掉，再画回正常输入框。
+  // 只 setRunStats({active:false}) 不够：计数行（读取 N 个文件）和溢出的动态区会留在屏上，
+  // 屏幕上看到的就是「思考中 + Tip」而没有提示符。
+  endRun(){
+    const startedAt=Number(this.runStats?.startedAt)||0
+    this.runClosed=true
+    this.runClosedAt=startedAt
+    if(this.runTimer){clearInterval(this.runTimer);this.runTimer=null}
+    this.runStats={active:false,startedAt:0,tokens:0,estimated:false,streaming:false}
+    this._lastStreamAt=0;this._stageAt=0;this.turnVerbOffset=0
+    this.toolFeed=[];this.toolCounts={read:0,search:0}
+    this.toolTurnExpandedDetails=false;this.expanded=false;this.taskTree=[]
+    this._finishBlock(false)
+    if(this.ttty)this._clearDynamic()
+    this._lastFrame=null
     if(this.ttty)this.renderInput()
   }
   setTaskTree(nodes){
@@ -906,7 +947,9 @@ export class Terminal extends EventEmitter{
         }
         streamLines=next.slice(-streamBudget)
       }
-      if(this.ttty){
+      // 只有回合还在跑（或有车道在跑）才画工具计数/任务树/明细：
+      // 回合结束后这些行属于「已经过去的活」，留在屏上就把输入框挤出视野。
+      if(this.ttty&&(this.runStats?.active||this.lanes?.length)){
         const read=this.toolCounts?.read||0,search=this.toolCounts?.search||0
         // 有车道时让车道板顶掉 taskTree：同一件事不画两遍（车道已经是并行任务的真身）
         const treeLines=this.lanes?.length?this._laneLines():((this.taskTree?.length||this.runStats?.active)?this._taskTreeLines():[])

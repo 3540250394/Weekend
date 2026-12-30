@@ -377,6 +377,7 @@ export function createFeishuAssistant({bot,collect,stateFile=DEFAULT_STATE_FILE,
   const k=clipLine(d,40)
   // 这三类只在「收工 / 出岔子 / 等你拍板」时开口。长内容由 send 自动打包成文件，这里不再砍字。
   if(kind==='done')send('✅ 收工：'+d,'done:'+k,60000,false,true,true)
+  else if(kind==='answer')send(d,'answer:'+k,60000,false,true,true) // 答案原文：短就一条，长就打包 md
   else if(kind==='fail')send('⚠️ 出岔子：'+d,'fail:'+k,60000,false,true,true)
   else if(kind==='asked')send('❓ 加菲猫问你：'+d,'ask:'+k,60000)
  }
