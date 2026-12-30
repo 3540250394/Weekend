@@ -4,6 +4,8 @@
 import {monitor,withRetry,classifyStop,openAIFrameEvents,newStreamState,sseLines,consumeStream} from './stream.mjs'
 export function remoteChat(model,base,key,options={}){
  const endpoint=new URL(String(base).replace(/\/+$/,'')+'/chat/completions')
+ // model 支持传函数：每次请求现取（/model 切换后同一个实例立刻用新模型，不必重建）
+ const current=()=>typeof model==='function'?String(model()||''):String(model||'')
  const loopbackOk=options.allowLoopbackHttp===true&&endpoint.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(endpoint.hostname)
  if((endpoint.protocol!=='https:'&&!loopbackOk)||endpoint.username||endpoint.password||endpoint.search||endpoint.hash||!key)throw Error('模型配置无效')
  const effort=options.reasoningEffort??process.env.WK_REASONING??'high'
@@ -24,7 +26,7 @@ export function remoteChat(model,base,key,options={}){
   })
   try{
   const extra={...thinking,...(Number.isFinite(req.maxOutputTokens)&&req.maxOutputTokens>0?{max_tokens:req.maxOutputTokens}:{}),...(Array.isArray(req.tools)&&req.tools.length?{tools:req.tools}:{})}
-  const post=(add,stream,sig=combined)=>fetch(endpoint,{method:'POST',redirect:'error',signal:sig,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model,messages,stream,...add})})
+  const post=(add,stream,sig=combined)=>fetch(endpoint,{method:'POST',redirect:'error',signal:sig,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:current(),messages,stream,...add})})
   const request=(add,stream,sig)=>withRetry(()=>post(add,stream,sig),{signal:sig||combined,onRetry:info=>onEvent({type:'retry',...info})})
   response=await request(extra,true)
   if(!response.ok){
@@ -85,8 +87,19 @@ export function remoteChat(model,base,key,options={}){
   if(!acc.text.trim()&&!acc.toolCalls.length)throw Error('模型断流或未返回正文')
   generate.lastUsage=acc.usage
   generate.lastStream={...mon.stats(),blocks:acc.messages.length,stopReason:acc.stopReason,didFallBackToNonStreaming:fellBack,toolCalls:acc.toolCalls.length}
-  return req.meta?{content:acc.text,toolCalls:acc.toolCalls.length?acc.toolCalls:null,usage:acc.usage,model}:acc.text
+  return req.meta?{content:acc.text,toolCalls:acc.toolCalls.length?acc.toolCalls:null,usage:acc.usage,model:current()}:acc.text
   }finally{mon.stop()}
  }
- return Object.assign(generate,{model,nativeTools:true,remote:true,reasoningEffort:effort,maxTokens,capabilities:{stream:true,tools:true,cancel:true}})
+ // 列模型：GET {base}/models（OpenAI 兼容），失败带状态码让人一眼看出是 key 还是额度
+ async function listModels(){
+  const r=await fetch(new URL(String(base).replace(/\/+$/,'')+'/models'),{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+key}})
+  if(!r.ok){let d='';try{d=(await r.text()).slice(0,200)}catch{};throw Error('列模型 HTTP '+r.status+(d?'：'+d.replace(/\s+/g,' ').slice(0,120):''))}
+  const j=await r.json(),arr=Array.isArray(j?.data)?j.data:Array.isArray(j?.models)?j.models:[]
+  return arr.map(x=>String(x?.id||x?.name||'')).filter(Boolean)
+ }
+ const api=Object.assign(generate,{nativeTools:true,remote:true,baseUrl:String(base).replace(/\/+$/,''),reasoningEffort:effort,maxTokens,capabilities:{stream:true,tools:true,cancel:true},listModels,
+  // 同一个 base/key，绑到另一个模型名；name 也可以再传函数
+  forModel:next=>remoteChat(next,base,key,options)})
+ Object.defineProperty(api,'model',{enumerable:true,get:current})
+ return api
 }

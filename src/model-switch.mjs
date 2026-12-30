@@ -1,0 +1,41 @@
+// 聊天模型和画图/视频/语音/向量模型混在一张清单里（这个网关有 160+ 个），
+// 把人能对话的挑出来，不然 /model 列出来一半是 seedream、seedance、tts，序号根本没法用。
+export function isChatModel(id){
+ const s=String(id||'').toLowerCase()
+ if(!s)return false
+ if(/seedance|seedream|gpt-image|nano-banana|muse-video|wan[0-9.]*-video|(^|-)(tts|embedding|rerank|whisper)(-|$)|-image(-|$)|whisper/.test(s))return false
+ return true
+}
+export function filterChatModels(rows=[]){return (rows||[]).map(x=>String(x)).filter(isChatModel)}
+// 切换模型的纯逻辑：只做字符串解析和清单排版，不碰网络也不改 env，方便单测。
+// 序号（1 起）/ 唯一前缀 → 真名；匹配不到就原样当名字用（服务商可能上了清单里没有的新模型）。
+export function resolveModel(want,rows=[]){
+ const w=String(want??'').trim()
+ if(!w)return ''
+ const list=(rows||[]).map(x=>String(x))
+ if(/^\d+$/.test(w)){const m=list[Number(w)-1];if(m)return m}
+ const hit=list.filter(m=>m.toLowerCase().startsWith(w.toLowerCase()))
+ if(hit.length===1)return hit[0]
+ return w
+}
+export function modelListText({current='',remote=false,rows=[],error=''}){
+ const head=`当前模型：${current||'（未连接）'}${remote?' · 远程 API':current?' · 本地 Ollama':''}`
+ if(!rows.length)return [head,`拉不到候选清单${error?'：'+error:''}`,'直接写名字也能切：/model claude-opus-5-5'].join('\n')
+ const shown=rows.slice(0,60)
+ return [head,`候选 ${shown.length}/${rows.length} 个（/model 序号 或 /model 名字 直接切）`,
+  ...shown.map((m,i)=>`${String(i+1).padStart(2,' ')}. ${m===current?'●':'○'} ${m}`)].join('\n')
+}
+// 模型.txt 的第 3 个“非空行”才是模型名（文件里可能有空行分组，实测有人就写成 URL / 空 / KEY / 空 / 模型名）。
+// 所以按非空行计数替换，空行原样留着；找不到第三行就不动，绝不把 key 当模型名覆盖掉。
+export function writeModelName(text,name){
+ if(!name)return null
+ const lines=String(text??'').replace(/^\uFEFF/,'').split(/\r?\n/)
+ let seen=0,found=false
+ const out=lines.map(line=>{
+  if(!line.trim())return line
+  seen++
+  if(seen===3){found=true;return String(name)}
+  return line
+ })
+ return found?out.join('\n'):null
+}

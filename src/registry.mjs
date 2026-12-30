@@ -58,6 +58,7 @@ export const ACTIONS=[
  {id:'trace',cmds:['trace'],args:'词',label:'溯源',group:'持续模式',help:'/trace 词 溯源节点'},
  {id:'cli',cmds:['cli'],args:'[list|search|info|install|help|run|preview|status] [名称] [参数…]',label:'外部软件 CLI 调度',group:'能力',help:'/cli search cad · /cli info freecad · /cli install freecad · /cli help freecad · /cli run freecad --json ...'},
  {id:'doctor',cmds:['doctor'],args:'',label:'环境诊断',group:'设置',help:'/doctor 环境与依赖诊断'},
+ {id:'model',cmds:['model'],args:'[list|序号|名字]',label:'切换模型',group:'设置',help:'/model 列候选（远程拉 /models，本地拉 Ollama /api/tags）· /model 3 按序号切 · /model claude-opus-5-5 按名字切；切换立即生效、下一句就用新模型，远程会写回 模型.txt'},
  {id:'connect',cmds:['connect'],args:'能力ID',label:'连接能力',group:'能力',help:'/connect 能力ID 连接已启用能力'},
  {id:'disconnect',cmds:['disconnect'],args:'能力ID',label:'断开能力',group:'能力',help:'/disconnect 能力ID 断开连接'},
  {id:'call',cmds:['call'],args:'能力ID 工具 [JSON]',label:'调用工具',group:'能力',help:'/call 能力ID 工具 [JSON参数] 调用已授权工具'},

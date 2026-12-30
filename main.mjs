@@ -18,7 +18,8 @@ import {store} from './stream-store.mjs'
 import {agent as runAgent,TOOL_SPECS,PERSONA} from './agent-loop.mjs'
 import {createAgentRuntime,filterWorkerTools,FORK_BOILERPLATE} from './src/agents.mjs'
 import {createMcpRegistry} from './src/mcp.mjs'
-import {ollama} from './provider.mjs'
+import {ollama,listModels} from './provider.mjs'
+import {resolveModel,modelListText,writeModelName,filterChatModels} from './src/model-switch.mjs'
 import {helpText,completerFor,lookup,canonical,AI_BLOCKED} from './src/registry.mjs'
 import {buildContext,parseCompressRule,filterRevoked,createResultStore} from './src/context.mjs'
 import {parseCompactInstruction,compactMessages,conversationTokens} from './compact.mjs'
@@ -78,7 +79,7 @@ const agents=createAgentRuntime({root,home:homeDir,
   const node={id:task.id,label:String(task.name||task.description||'子代理').slice(0,16),action:'准备开工',state:'running',color}
   subNodes.set(task.id,node);syncTaskTree()
   try{
-   const meta=await runAgent({root:cwd,prompt,generate:ollama(process.env.WK_MODEL),signal,history:history||[],
+   const meta=await runAgent({root:cwd,prompt,generate:ollama(()=>process.env.WK_MODEL||''),signal,history:history||[],
     identity:isFork?`${FORK_BOILERPLATE}`:`你是子代理 ${task.name}（任务 ${task.id}）。直接完成交付，不反问。`,
     toolList:filterWorkerTools(TOOL_SPECS,{isFork}),maxRounds:+(process.env.WK_MAX_ROUNDS||16)||16,returnMeta:true,extraRoots:()=>accessCfg.extraRoots,
     emit:(actor,body)=>{if(actor==='工具'&&body?.phase==='start'){const d=describeToolCall(body.name,body.args);const n=subNodes.get(task.id);if(n){n.action=d.action;syncTaskTree()}}}})
@@ -307,7 +308,7 @@ function feishuAssistantSnapshot(){
 const feishuAssistant=createFeishuAssistant({
  ...(process.env.WK_FEISHU_ASSISTANT_STATE?{stateFile:process.env.WK_FEISHU_ASSISTANT_STATE}:{}),
  bot:feishu,collect:feishuAssistantSnapshot,
- ...(process.env.WK_FEISHU_REFLECT_MODEL==='1'&&process.env.WK_MODEL?{generate:ollama(process.env.WK_MODEL)}:{})
+ ...(process.env.WK_FEISHU_REFLECT_MODEL==='1'&&process.env.WK_MODEL?{generate:ollama(()=>process.env.WK_MODEL||'')}:{})
 })
 
 function autoMemoryOff(){try{return hub.db.prepare("SELECT v FROM wk_pref WHERE k='auto_memory'").get()?.v==='off'}catch{return false}}
@@ -558,7 +559,7 @@ function swarmAbort(){try{swarmJob?.ctrl?.abort(Error('已停止'))}catch{}}
 async function runSwarm(goal){
  const ctrl=new AbortController()
  swarmJob={ctrl,goal}
- const gen=ollama(process.env.WK_MODEL)
+ const gen=ollama(()=>process.env.WK_MODEL||'')
  const laneRun=async(lane,{prompt,signal,onAction})=>{
   onAction?.('开想')
   const r=await laneAsk({generate:gen,lane,prompt,signal,persona:PERSONA})
@@ -657,7 +658,7 @@ async function run(type,arg,opts={}){
    const prior=history.get(scopeKey(r))||[]
    const localPol={...ctxConfig,rules:rulesFor(hub.db,r),layers:{...roomLayers(hub.db,r),...ctxConfig.layers}}
    const lens=unveil(arg,prior,r==='私聊'?path.join(homeDir,'reflection'):null)
-   await readyMcp;const text=await runAgent({root,prompt:arg,generate:ollama(process.env.WK_MODEL),permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:+(process.env.WK_MAX_ROUNDS||500)||500,identity:(r==='私聊'?person.profile():'你是加菲猫，群聊助理。')+'\n'+recall(r),history:lens.history,updates:j.updates,context:localPol,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{if(built?.plan?.compressed||built?.plan?.triggered)recordCompression(hub.db,built.plan,{room:r})},
+   await readyMcp;const text=await runAgent({root,prompt:arg,generate:ollama(()=>process.env.WK_MODEL||''),permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:+(process.env.WK_MAX_ROUNDS||500)||500,identity:(r==='私聊'?person.profile():'你是加菲猫，群聊助理。')+'\n'+recall(r),history:lens.history,updates:j.updates,context:localPol,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{if(built?.plan?.compressed||built?.plan?.triggered)recordCompression(hub.db,built.plan,{room:r})},
     askUser:async(q,sig)=>{
      const res=await feedbackHub.ask(q,{signal:sig,room:r,timeoutMs:+(process.env.WK_ASK_TIMEOUT_MS||600000)||600000})
      if(Array.isArray(res.answers))for(const a of res.answers)j.askAnswers.push(`${a.question} → ${a.skipped?'（跳过）':(a.other||a.answer)}${a.notes?`（见解：${a.notes}）`:''}`)
@@ -785,8 +786,8 @@ function builtContext(r,{system,messages,policy={},window,reason='chat',revoked=
  if(built.plan?.compressed||built.plan?.triggered)recordCompression(hub.db,built.plan,{room:r})
  return built
 }
-const person=studio({sharedMcp:mcp,semantic:true,db:hub.db,root,roster:ROSTER,generate:process.env.WK_MODEL?ollama(process.env.WK_MODEL):null,
- generateFor:(n,t,model)=>process.env.WK_MODEL?ollama(model||process.env.WK_MODEL):null,
+const person=studio({sharedMcp:mcp,semantic:true,db:hub.db,root,roster:ROSTER,generate:process.env.WK_MODEL?ollama(()=>process.env.WK_MODEL||''):null,
+ generateFor:(n,t,model)=>process.env.WK_MODEL?ollama(model||(()=>process.env.WK_MODEL||'')):null,
  maxCalls:+(process.env.WK_MAX_CALLS||32)||32,
  contextPolicy:{
   get config(){return ctxConfig},
@@ -835,7 +836,7 @@ const hostTools={
   const name=q.name
   if(!person.roles.has(name)&&name!=='加菲猫')throw Error('子代理不存在：'+name+'，先创建')
   const role=name==='加菲猫'?person.profile():(person.roles.get(name)||'直接交付结果。')
-  const gen=ollama(process.env.WK_MODEL)
+  const gen=ollama(()=>process.env.WK_MODEL||'')
   const answer=await gen([
    {role:'system',content:`你是${name}。${role}\n你是被主代理委派的独立子代理：上下文独立，直接完成任务并交付结果，不要反问。`},
    {role:'user',content:q.task}
@@ -866,7 +867,7 @@ const hostTools={
   finally{capture=prev}
  }
 }
-const modes=new Modes({rulesDir:process.env.WK_RULES_DIR||fileURLToPath(new URL('./rules/',import.meta.url)),db:hub.db,generate:process.env.WK_MODEL?ollama(process.env.WK_MODEL):null,root})
+const modes=new Modes({rulesDir:process.env.WK_RULES_DIR||fileURLToPath(new URL('./rules/',import.meta.url)),db:hub.db,generate:process.env.WK_MODEL?ollama(()=>process.env.WK_MODEL||''):null,root})
 const scenes=SceneStore(hub.db)
 const mem=memory({db:hub.db,dir:path.join(homeDir,'memory')})
 const caps=abilities({db:hub.db,dir:root})
@@ -1245,6 +1246,41 @@ s=s.trim();if(!s)return term.prompt()
   if(['done','doing','todo','del'].includes(b)){goals.toggle(room,a,b);return show(goals.render(room))}
   if(['done','doing','todo','del'].includes(a)){goals.toggle(room,b||a,a);return show(goals.render(room))}
   return show('用法：/plan 1 done · /plan 1 doing · /plan 1 del')
+ }
+ if(cmd==='/model'){
+  // 换模型：只改 process.env.WK_MODEL。provider 里的 generate 每发一次请求都现读 env，
+  // 所以已经绑给主对话/子代理/车道/studio 的老实例也会立刻跟着换，不用重启、不用重建对象。
+  const want=(arg||'').trim()
+  const cur=process.env.WK_MODEL||''
+  const remote=!!process.env.WK_REMOTE
+  if(!want||/^(list|ls|列表)$/i.test(want)){
+   let rows=[],err=''
+   try{const got=await listModels();rows=filterChatModels(got.models)}catch(e){err=e.message}
+   return show(modelListText({current:cur,remote,rows,error:err}))
+  }
+  let next=want
+  if(/^\d+$/.test(want)){
+   let rows=[]
+   try{rows=filterChatModels((await listModels()).models)}catch(e){return show('拉不到模型清单，没法按序号切：'+e.message+'\n直接写名字：/model claude-opus-5-5')}
+   next=resolveModel(want,rows)
+   if(!rows[Number(want)-1])return show(`清单里没有第 ${want} 个（共 ${rows.length} 个），先 /model 看列表`)
+  }else{
+   try{const got=await listModels();next=resolveModel(want,filterChatModels(got.models))}catch{}
+  }
+  if(!next||/\s/.test(next))return show('模型名不能带空格：/model claude-opus-5-5')
+  // 先改 env 再校验：远程实例的 model 是 getter，读的就是这个 env，改完能直接判断通道是否接受
+  process.env.WK_MODEL=next
+  try{ollama(next)}catch(e){process.env.WK_MODEL=cur;return show('切不了：'+e.message)}
+  let saved=false
+  if(remote){
+   try{
+    const p=fileURLToPath(new URL('./模型.txt',import.meta.url))
+    const out=writeModelName(readFileSync(p,'utf8'),next)
+    if(out){writeFileSync(p,out,'utf8');saved=true}
+   }catch{}
+  }
+  try{term.renderInput()}catch{}
+  return show(`已切到 ${next}${remote?'（远程 API）':'（本地 Ollama）'}，下一句就用它${saved?'，已写回 模型.txt 下次开机还是它':''}${cur&&cur!==next?`（原来是 ${cur}）`:''}`)
  }
  if(cmd==='/new'){
   history.delete(scopeKey(room));newConv(hub.db,scopeKey(room));sessions.newSession(room)

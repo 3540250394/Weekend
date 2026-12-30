@@ -7,6 +7,7 @@ if(lines[3]&&!/^\d+$/.test(lines[3]))throw Error('模型.txt 第四行必须是�
 if(lines[3]&&!process.env.WK_WINDOW_TOKENS&&!process.env.WK_CONTEXT_WINDOW)process.env.WK_WINDOW_TOKENS=lines[3]
 const {remoteChat}=await import('./remote-chat.mjs')
 const {setRemote}=await import('../provider.mjs')
-setRemote(remoteChat(lines[2],process.env.WK_BASE_URL,lines[1]))
-process.env.WK_REMOTE='1'
+// 先落 env，再绑定：remoteChat 收到的模型名是函数，/model 改 env 后同一个实例立刻用新模型
 process.env.WK_MODEL=lines[2]
+setRemote(remoteChat(()=>process.env.WK_MODEL||lines[2],process.env.WK_BASE_URL,lines[1]))
+process.env.WK_REMOTE='1'

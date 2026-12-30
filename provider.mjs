@@ -4,14 +4,21 @@ import {AGENT_NATIVE_TOOLS} from './src/agents.mjs'
 import {CODEX_NATIVE_TOOLS} from './codex-tools.mjs'
 import {setTimeout as delay} from 'node:timers/promises'
 // Ollama 本地流式适配：只处理协议、能力、取消、用量与错误；禁 cloud 标签，不回退外网。
+// model 可以传函数：每次请求现取，/model 切换后老引用也立刻用新模型。
 export function ollama(model,port=process.env.WK_PORT||11434,options={}){
- if(remote){if(!model||model===remote.model)return remote;if(remote.forModel)return remote.forModel(model);throw Error('该服务不支持切换模型')}
- if(!/^\d+$/.test(String(port))||!model||/:cloud$|-cloud$/.test(model))throw Error('需要本地 WK_MODEL 和有效 WK_PORT')
+ const current=()=>typeof model==='function'?String(model()||''):String(model||'')
+ const name=current()
+ if(remote){
+  if(!name||name===remote.model)return remote
+  if(remote.forModel)return remote.forModel(name)
+  throw Error('该服务不支持切换模型')
+ }
+ if(!/^\d+$/.test(String(port))||!name||/:cloud$|-cloud$/.test(name))throw Error('需要本地 WK_MODEL 和有效 WK_PORT')
  const base=options.base||`http://127.0.0.1:${port}`
  const conf=options.options||{num_predict:2048,temperature:0}
  async function generate(messages,signal,onText,req={}){
   const native=Array.isArray(req.tools)&&req.tools.length
-  const body=JSON.stringify({model,messages,stream:true,options:conf,...(native?{tools:req.tools}:{}),...(req.format?{format:req.format}:{})})
+  const body=JSON.stringify({model:current(),messages,stream:true,options:conf,...(native?{tools:req.tools}:{}),...(req.format?{format:req.format}:{})})
   let response
   for(let i=0;i<2;i++){
    signal.throwIfAborted()
@@ -22,12 +29,12 @@ export function ollama(model,port=process.env.WK_PORT||11434,options={}){
    if(response&&native&&(response.status===400||response.status===422)){
     let detail='';try{detail=await response.text()}catch{}
     if(/tool|function/i.test(detail)){const err=Error('模型不支持原生工具调用');err.code='TOOLS_UNSUPPORTED';err.status=response.status;throw err}
-    throw Error(`Ollama HTTP ${response.status}，请核对本地模型 ${model}`)
+    throw Error(`Ollama HTTP ${response.status}，请核对本地模型 ${current()}`)
    }
-   if(response&&(![502,503,504].includes(response.status)||i))throw Error(`Ollama HTTP ${response.status}，请核对本地模型 ${model}`)
+   if(response&&(![502,503,504].includes(response.status)||i))throw Error(`Ollama HTTP ${response.status}，请核对本地模型 ${current()}`)
    await response?.body.cancel();await delay(150,undefined,{signal})
   }
-  let tail='',text='',usage=null,toolCalls=null,returnedModel=model
+  let tail='',text='',usage=null,toolCalls=null,returnedModel=current()
   const parse=x=>{if(x.error)throw Error(x.error);if(x.model)returnedModel=x.model
    if(x.done){usage={promptTokens:x.prompt_eval_count??null,outputTokens:x.eval_count??null,totalDurationMs:Number.isFinite(x.total_duration)?Math.round(x.total_duration/1e6):null}}
    const msg=x.message||{},d=msg.content||''
@@ -54,7 +61,8 @@ export function ollama(model,port=process.env.WK_PORT||11434,options={}){
    throw e
   }
  }
- generate.model=model;generate.nativeTools=true;generate.lastUsage=null;generate.capabilities={stream:true,tools:'try',cancel:true}
+ generate.nativeTools=true;generate.lastUsage=null;generate.capabilities={stream:true,tools:'try',cancel:true}
+ Object.defineProperty(generate,'model',{enumerable:true,get:current})
  return generate
 }
 // 原生工具 schema（Ollama tools 字段）；无原生能力时模型仍用严格单行 JSON 协议。
@@ -76,3 +84,16 @@ export const NATIVE_TOOLS=[
  ...AGENT_NATIVE_TOOLS,
  ...CODEX_NATIVE_TOOLS,
 ]
+// 列候选模型：远程走 /models（OpenAI 兼容），本地走 Ollama /api/tags；拉不到就抛错让用户手写名字。
+export async function listModels(port=process.env.WK_PORT||11434){
+ if(remote){
+  if(!remote.listModels)throw Error('当前通道不支持列模型，直接 /model <名字> 写模型名即可')
+  return {source:'remote',models:await remote.listModels()}
+ }
+ if(!/^\d+$/.test(String(port)))throw Error('本地端口无效，需要 WK_PORT')
+ const r=await fetch(`http://127.0.0.1:${port}/api/tags`,{redirect:'error'})
+ if(!r.ok)throw Error('本机 Ollama 列模型 HTTP '+r.status)
+ const j=await r.json(),arr=Array.isArray(j?.models)?j.models:[]
+ return {source:'local',models:arr.map(x=>String(x?.name||'')).filter(Boolean)}
+}
+export function remoteInfo(){return remote?{remote:true,model:remote.model,base:remote.baseUrl||null}:{remote:false}}
