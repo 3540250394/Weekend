@@ -20,8 +20,8 @@ import {createAgentRuntime,filterWorkerTools,filterGuideTools,GUIDE_SYSTEM,FORK_
 import {createMcpRegistry} from './src/mcp.mjs'
 import {ollama,listModels} from './provider.mjs'
 import {resolveModel,modelListText,writeModelName,filterChatModels} from './src/model-switch.mjs'
-import {loadModelConfig,saveModelConfig,setTag,tagOf,setExec,execModel,resolveByTag,guideMode} from './src/model-tags.mjs'
-import {priceOf,costOf,usageLine,formatCost} from './src/model-cost.mjs'
+import {loadModelConfig,saveModelConfig,setTag,tagOf,setExec,execModel,setMain,mainModel,setGroup,resolveByTag,guideMode} from './src/model-tags.mjs'
+import {priceOf,costOf,usageLine,formatCost,setPrices,dynamicPrices,fetchPricing,setGroups,groups,setActiveGroup,activeGroup,groupRatio,rawPriceOfModel,setModelGroups,groupApplies,modelGroups} from './src/model-cost.mjs'
 import {helpText,completerFor,lookup,canonical,AI_BLOCKED} from './src/registry.mjs'
 import {buildContext,parseCompressRule,filterRevoked,createResultStore} from './src/context.mjs'
 import {parseCompactInstruction,compactMessages,conversationTokens} from './compact.mjs'
@@ -53,6 +53,24 @@ const homeDir=typeof dir==='string'?dir:fileURLToPath(dir)
 const MODEL_CFG_FILE=path.join(homeDir,'models.json')
 let modelCfg=loadModelConfig(MODEL_CFG_FILE)
 function saveModelCfg(next){modelCfg=next;saveModelConfig(MODEL_CFG_FILE,next);return modelCfg}
+// 单价：先吃本地缓存（开机横幅当场就能标价），再悄悄跟网关对一次账。
+// 网关 /api/pricing 是公开的，系数就是 $/百万，不用谁来手抄。
+const PRICE_FILE=path.join(homeDir,'prices.json')
+let priceCache={}
+try{priceCache=JSON.parse(readFileSync(PRICE_FILE,'utf8'))}catch{}
+try{setPrices(priceCache?.models||{})}catch{}
+try{setGroups(priceCache?.groups||{})}catch{}
+try{setModelGroups(priceCache?.modelGroups||{})}catch{}
+// 分组是账号属性（账单上那个 0.73x），存在 models.json 跟着个人世界走。
+setActiveGroup(modelCfg.group||'')
+async function refreshPrices(){
+ const got=await fetchPricing(process.env.WK_BASE_URL||'')
+ const n=Object.keys(setPrices(got.models||{})).length
+ setGroups(got.groups||{})
+ setModelGroups(got.modelGroups||{})
+ try{mkdirSync(homeDir,{recursive:true});writeFileSync(PRICE_FILE,JSON.stringify(got,null,2),'utf8')}catch{}
+ return n
+}
 // 执行底座：子代理、并行车道、群聊成员、飞书复盘统一走它；没设就跟着主模型。
 // 回退不能悄悄发生：底座没设时脏活会用主模型的单价跑，第一次就当面说清楚。
 let execFallbackWarned=false
@@ -70,12 +88,22 @@ const execGenerate=()=>ollama(execName)
 // 单轮花费提示：只报真的花出去的钱，缺单价就只报 token，不编金额。
 // 阈值默认 12 万 token（一按百万单价就是半美元起跳），可用 WK_COST_WARN_TOKENS 调。
 let lastUsageRound=-1
+// 有的通道流式压根不吐 usage（gemini-4-hydrogen 实测每帧都是 null）：这不是程序坏了，
+// 但也不能悄悄当没发生——每个模型只说一次，免得知情权变成刷屏。
+const noUsageWarned=new Set()
 function reportUsage({model,usage,round}={}){
  const slot=round??-1
  if(slot===lastUsageRound)return
  lastUsageRound=slot
  const pin=Number(usage?.prompt_tokens??usage?.promptTokens??usage?.prompt_tokens_total)
- if(!Number.isFinite(pin)||pin<=0)return
+ if(!Number.isFinite(pin)||pin<=0){
+  const name=String(model||process.env.WK_MODEL||'')
+  if(name&&!noUsageWarned.has(name)){
+   noUsageWarned.add(name)
+   show(`  └ ${name} 这条通道不回 token 用量，本轮花了多少看不到（单价查 /model price；要精确核对就 /model deepseek-v4.1-flash-1214 --temp 跑一轮对比）`)
+  }
+  return
+ }
  const limit=+(process.env.WK_COST_WARN_TOKENS||120000)||120000
  const cost=costOf(model,pin,usage?.completion_tokens??usage?.outputTokens)
  if(pin<limit&&!(cost!=null&&cost>=0.05))return
@@ -346,8 +374,17 @@ const feishuAssistant=createFeishuAssistant({
  ...(process.env.WK_FEISHU_REFLECT_MODEL==='1'&&process.env.WK_MODEL?{generate:execGenerate()}:{})
 })
 
+// 无痕会话：不背人格档案、不注入记忆、不塞功能目录、不继承历史，每轮只花该花的钱。
+// 聊天问一句、改段代码，本来就不需要把一个私人助理的全部设定每轮重发一遍。
+let bareMode=false
+// 无痕的第二档：连历史都不带（一次性问答用）。默认只砍人格与记忆，历史留着好改代码。
+let bareFresh=false
+// 无痕下只留真正用得上的手：读、列、搜、写、改、跑命令。其余（目标/计划/群聊/记忆/训练）一律不塞。
+const BARE_TOOL_NAMES=new Set(['read','list','search','write','edit','patch','command'])
+const bareTools=()=>TOOL_SPECS.filter(t=>BARE_TOOL_NAMES.has(String(t.name??t.function?.name)))
 function autoMemoryOff(){try{return hub.db.prepare("SELECT v FROM wk_pref WHERE k='auto_memory'").get()?.v==='off'}catch{return false}}
 function autoRemember(text,r=room){
+ if(bareMode)return null
  if(autoMemoryOff())return null
  try{
   const res=captureMemory(mem,String(text||''),{room:r,project:root})
@@ -581,7 +618,12 @@ function forkFrom(it,ctx){
  const kept=sessions.get(id).messages,dropped=ctx.msgs.length-cut
  show(`── 已从 #${cut} 分叉：新会话「${sessions.get(id).title}」接上 ${kept} 条上文，从这句起 ${dropped} 条留在原会话；原话已填进输入行，改完回车即可重问（/resume 可切回原会话）`)
 }
-function switchTo(r){for(const id of term.live.keys())term.cancelLive(id);room=r;channel(r);term.setPrompt(room+' > ');term.resetStreams();syncQuiz();if(!term.ttty)showRecent();else show(`── ${r}`)}
+// 提示符就是最显眼的界面位：开了无痕，输入框前面必须一眼看得见，别让人以为还在正常模式烧钱。
+function promptFor(r=''){
+ const base=(r||room||'私聊')+' > '
+ return bareMode?('无痕'+(bareFresh?'·单次':'')+' · '+base):base
+}
+function switchTo(r){for(const id of term.live.keys())term.cancelLive(id);room=r;channel(r);term.setPrompt(promptFor(r));term.resetStreams();syncQuiz();if(!term.ttty)showRecent();else show(`── ${r}`)}
 function discard(lane){
  const api=channel(job.room).members[lane.name].api
  for(const m of api.context())if(m.kind==='interrupt')api.mark(m.id,'expired')
@@ -693,7 +735,7 @@ async function run(type,arg,opts={}){
    const prior=history.get(scopeKey(r))||[]
    const localPol={...ctxConfig,rules:rulesFor(hub.db,r),layers:{...roomLayers(hub.db,r),...ctxConfig.layers}}
    const lens=unveil(arg,prior,r==='私聊'?path.join(homeDir,'reflection'):null)
-   await readyMcp;const guiding=guideMode(process.env.WK_MODEL,modelCfg);const text=await runAgent({root,prompt:arg,generate:ollama(()=>process.env.WK_MODEL||''),toolList:guiding?filterGuideTools(TOOL_SPECS):undefined,permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:+(process.env.WK_MAX_ROUNDS||500)||500,identity:(r==='私聊'?person.profile():'你是加菲猫，群聊助理。')+'\n'+recall(r)+(guiding?'\n'+GUIDE_SYSTEM:''),history:lens.history,updates:j.updates,context:localPol,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{if(built?.plan?.compressed||built?.plan?.triggered)recordCompression(hub.db,built.plan,{room:r})},onUsage:reportUsage,
+   await readyMcp;const guiding=guideMode(process.env.WK_MODEL,modelCfg);const bareCtx=bareMode?{...localPol,softCapTokens:24000}:localPol;const text=await runAgent({root,prompt:arg,generate:ollama(()=>process.env.WK_MODEL||''),toolList:bareMode?bareTools():(guiding?filterGuideTools(TOOL_SPECS):undefined),bare:bareMode,fresh:bareFresh,permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:+(process.env.WK_MAX_ROUNDS||500)||500,identity:bareMode?'':(r==='私聊'?person.profile():'你是加菲猫，群聊助理。')+'\n'+recall(r)+(guiding?'\n'+GUIDE_SYSTEM:''),history:(bareMode&&bareFresh)?[]:lens.history,updates:j.updates,context:bareCtx,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{if(!bareMode&&(built?.plan?.compressed||built?.plan?.triggered))recordCompression(hub.db,built.plan,{room:r})},onUsage:reportUsage,
     askUser:async(q,sig)=>{
      const res=await feedbackHub.ask(q,{signal:sig,room:r,timeoutMs:+(process.env.WK_ASK_TIMEOUT_MS||600000)||600000})
      if(Array.isArray(res.answers))for(const a of res.answers)j.askAnswers.push(`${a.question} → ${a.skipped?'（跳过）':(a.other||a.answer)}${a.notes?`（见解：${a.notes}）`:''}`)
@@ -835,7 +877,7 @@ const person=studio({sharedMcp:mcp,semantic:true,db:hub.db,root,roster:ROSTER,ge
  notify:(r,text)=>{if(!closed&&(!term.ttty||text.includes('→')||text.includes('Weekend-')))show(r===room?text:`${r} · 有进展，/inbox 查看`)},
  delta:(r,actor,text)=>hub.stream(r,actor,text),host:()=>hostTools})
 // 宿主工具：让代理不靠斜杠指令就能建群、切私聊、创建真实子代理并委派独立任务
-function hostSwitch(r){room=r;channel(r);term.setPrompt(room+' > ');if(term.ttty)show('── '+r)}
+function hostSwitch(r){room=r;channel(r);term.setPrompt(promptFor(r));if(term.ttty)show('── '+r)}
 const hostTools={
  room(q){
   const action=q.action,name=q.name
@@ -961,6 +1003,8 @@ function switchModelTo(next,{persist=true}={}){
    if(out){writeFileSync(p,out,'utf8');saved=true}
   }catch{}
  }
+ // 持久切换同时改「主力」：models.json 的 main 决定开机用谁，两个真相源不能各说各话。
+ if(persist&&saved)saveModelCfg(setMain(modelCfg,next))
  try{term.renderInput()}catch{}
  const tag=tagOf(modelCfg,next)
  const price=priceOf(next)
@@ -971,10 +1015,11 @@ function switchModelTo(next,{persist=true}={}){
 function modelPick(rows){
  const cur=process.env.WK_MODEL||''
  const exec=execModel(modelCfg)
+ const main=mainModel(modelCfg)
  const items=rows.slice(0,120).map((m,i)=>{
   const tag=tagOf(modelCfg,m)
-  const badge=[tag,m===exec?'执行底座':''].filter(Boolean).join(' · ')
-  return {id:m,title:`${i+1}. ${m===cur?'●':'○'} ${m}${badge?' · '+badge:''}`,meta:m===cur?'当前':'',hay:`${m} ${badge}`}
+  const badge=[tag,m===main?'主力':'',m===exec?'执行底座':''].filter(Boolean).join(' · ')
+  return {id:m,title:`${i+1}. ${m===cur?'●':'○'} ${m}${badge?' · '+badge:''}`,meta:m===cur?'当前':m===main?'主力':'',hay:`${m} ${badge}`}
  })
  term.openModal({title:'切换模型 · ↑↓ 选择、Enter 生效',items,numberKeys:true,
   hint:'↑↓ 或数字 选 · Enter 切换（下一句生效） · 打字筛选 · Esc 取消',onSelect:it=>switchModelTo(it.id)})
@@ -1336,18 +1381,32 @@ s=s.trim();if(!s)return term.prompt()
    if(byName!==t)return byName
    return resolveByTag(t,rows,modelCfg)||t
   }
+  if(sub==='main'){
+   const target=tail[0]
+   if(!target){
+    const m=mainModel(modelCfg)
+    return show(m?`主力模型：${m}${tagOf(modelCfg,m)?`（${tagOf(modelCfg,m)}）`:''}\n开机就是它，不用每次敲 /model\n换：/model main <序号|名字> · 取消标记：/model main off`:'主力模型：没设，开机跟着 模型.txt 第三行\n设一个：/model main gemini-4-hydrogen')
+   }
+   if(/^(off|clear|-|删除|none)$/i.test(target)){saveModelCfg(setMain(modelCfg,''));return show('已取消主力模型标记，开机回到 模型.txt 第三行（当前会话不变）')}
+   const name=await pick(target)
+   return switchModelTo(name,{persist:true})
+  }
   if(sub==='tag'){
    const target=tail[0]
    if(!target){
     const entries=Object.entries(modelCfg.tags||{})
     if(!entries.length)return show('还没给模型打标记。用法：/model tag claude-opus-5-5 学习研究与讨论')
-    return show(['模型标记：',...entries.map(([m,t])=>` ${m===cur?'●':'○'} ${m} · ${t}`),
-     '设置：/model tag <序号|名字> <标记> · 清除：/model tag <名字> off'].join('\n'))
+    const m=mainModel(modelCfg)
+    return show(['模型标记：',...entries.map(([m,t])=>` ${m===cur?'●':'○'} ${m} · ${t}${m===mainModel(modelCfg)?' · 主力':''}`),
+     m?`主力模型：${m}（开机就是它）`:'主力模型：没设，开机跟着 模型.txt 第三行',
+     '设置：/model tag <序号|名字> <标记> · 清除：/model tag <名字> off · 主力：/model main <名字>'].join('\n'))
    }
    const name=await pick(target),tag=tail.slice(1).join(' ').trim()
    if(!tag)return show('用法：/model tag <序号|名字> <标记>，清除用 off')
    saveModelCfg(setTag(modelCfg,name,tag))
-   return show(/^(off|clear|-|删除)$/i.test(tag)?`已清掉 ${name} 的标记`:`已给 ${name} 打上「${tag}」${/持续模式/.test(tag)&&execModel(modelCfg)?'，它现在会走指导模式：只给方向、审查产出，命令/构建交给底座':''}`)
+   // 标记里写了「主力」就当真的主力：开机默认换成它（marking 和行为不能两张皮）
+   if(/主力/.test(tag)&&!/^(off|clear|-|删除)$/i.test(tag))saveModelCfg(setMain(modelCfg,name))
+   return show(/^(off|clear|-|删除)$/i.test(tag)?`已清掉 ${name} 的标记`:`已给 ${name} 打上「${tag}」${/持续模式/.test(tag)&&execModel(modelCfg)?'，它现在会走指导模式：只给方向、审查产出，命令/构建交给底座':''}${mainModel(modelCfg)===name?'，并设为主力模型：下次开机就是它':''}`)
   }
   if(sub==='base'){
    const target=tail[0]
@@ -1360,12 +1419,50 @@ s=s.trim();if(!s)return term.prompt()
    saveModelCfg(setExec(modelCfg,name))
    return show(`执行底座已设为 ${name}${tagOf(modelCfg,name)?`（${tagOf(modelCfg,name)}）`:''}，下一句子代理就用它；带「持续模式」标记的主模型会自动进入指导模式（只给方向、审查产出）`)
   }
+  if(sub==='group'){
+   const target=(tail[0]||'').trim()
+   if(!target){
+    const g=activeGroup(),r=groupRatio(g)
+    const top=Object.entries(groups()).sort((a,b)=>a[1]-b[1]).slice(0,14)
+    return show([g?`当前分组：${g} ×${r??'?'}（单价已按它打折，和账单那个 0.73x 是一回事）`:'当前分组：没设，按原价算——会比账单上的数偏高',
+     '同一个模型换通道能差 8 倍，低倍率的是这几条：',
+     ...top.map(([n,v])=>` ×${v}  ${n}`),
+     '设定：/model group Antigravity_Cheap · 取消：/model group off · 组名不对就先 /model price refresh'].join('\n'))
+   }
+   if(/^(off|clear|-|删除|none)$/i.test(target)){saveModelCfg(setGroup(modelCfg,''));setActiveGroup('');return show('已取消分组，单价回到原价（会更贵，但那是实价）')}
+   const r=groupRatio(target)
+   if(r==null)return show(`分组表里没「${target}」。先 /model price refresh 拉一次，或 /model group 看现有名字`)
+   saveModelCfg(setGroup(modelCfg,target))
+   setActiveGroup(target)
+   return show(`分组已设为 ${target} ×${r}：横幅单价和每轮成本都按它算，和账单对得上了\n注意：这只改本地怎么算钱，改不了网关实际路由——账单上写哪个组，就是它给你走的哪个组`)
+  }
+  if(sub==='price'){
+   if(/^(refresh|刷新|update|pull)$/i.test(tail[0]||'')){
+    try{
+     const n=await refreshPrices()
+     return show(`已从网关刷新 ${n} 个模型单价，缓存在 ${PRICE_FILE}（不进仓库）`)
+    }catch(e){return show('刷新失败：'+e.message+'（网关价目接口不通时，内置那几条照样能算）')}
+   }
+   const seen=new Set()
+   const g=activeGroup(),gr=groupRatio(g)
+   const lines=[`单价 · 每百万 token${g&&Number.isFinite(gr)?`（分组 ${g} ×${gr}，已折）`:'（未设分组，按原价）'}：`]
+   for(const m of [cur,mainModel(modelCfg),execModel(modelCfg),'deepseek-v4.1-flash-1214','gemini-4-hydrogen']){
+    if(!m||seen.has(m))continue
+    seen.add(m)
+    const p=priceOf(m),raw=rawPriceOfModel(m)
+    const applies=groupApplies(m)
+    const tail=applies&&Number.isFinite(gr)&&raw?`（原价 $${raw.in}/$${raw.out} ×${gr}）`:(g&&!applies?`（这模型不走 ${g}，按原价估）`:'')
+    lines.push(` ${m} · ${p?`$${p.in} 入 / $${p.out} 出${tail}`:'单价未知'}${m===cur?'（当前）':''}${m===mainModel(modelCfg)?'（主力）':''}${m===execModel(modelCfg)?'（底座）':''}`)
+   }
+   lines.push(`动态表 ${Object.keys(dynamicPrices()).length} 个模型 · 刷新：/model price refresh · 换组：/model group <名>`)
+   return show(lines.join('\n'))
+  }
   if(!want||/^(list|ls|列表)$/i.test(want)){
    let rows=[],err=''
    try{const got=await listModels();rows=filterChatModels(got.models)}catch(e){err=e.message}
    // TTY 下直接开选择器（↑↓/数字/打字筛选），这才是“终端界面里的模型选择”；非 TTY 退回文本清单。
    if(term.ttty&&rows.length)return modelPick(rows)
-   return show(modelListText({current:cur,remote,rows,error:err,tags:modelCfg.tags,exec:execModel(modelCfg),guide:guideMode(cur,modelCfg)}))
+   return show(modelListText({current:cur,remote,rows,error:err,tags:modelCfg.tags,exec:execModel(modelCfg),guide:guideMode(cur,modelCfg),main:mainModel(modelCfg)}))
   }
   let next=want
   if(/^\d+$/.test(want)){
@@ -1377,6 +1474,18 @@ s=s.trim();if(!s)return term.prompt()
    try{const got=await listModels();const rows=filterChatModels(got.models);next=resolveByTag(want,rows,modelCfg)||resolveModel(want,rows)}catch{}
   }
   return switchModelTo(next,{persist:!temp})
+ }
+ if(cmd==='/bare'||cmd==='/clean'||cmd==='/无痕'){
+  const how=(arg||'').trim().toLowerCase()
+  if(bareMode&&/^(off|no|exit|退出|关)$/i.test(how)){bareMode=false;bareFresh=false}
+  else if(!bareMode&&/^(off|no|exit|退出|关)$/i.test(how)){}
+  else if(/^(alone|fresh|once|一次性|不带历史)$/i.test(how)){bareMode=true;bareFresh=!bareFresh}
+  else{bareMode=!bareMode;if(!bareMode)bareFresh=false}
+  try{term.setPrompt(promptFor(room))}catch{}
+  if(!bareMode)return show('已退出无痕，恢复加菲猫人格、记忆与完整工具，历史照旧接着来。')
+  return show('已进无痕：不背人格档案、不注入记忆、不塞内置功能目录，固定提示从万把字压到一句话；'
+   +(bareFresh?'这档连历史都不带，每轮只有本轮这一问，最省但记不住上文。':'历史照旧带着，只是压到 24k 上限，改代码这种多轮迭代照样能用。')
+   +'\n再敲 /bare 退出 · /bare alone 切「不带历史」 · /bare off 直接关')
  }
  if(cmd==='/new'){
   history.delete(scopeKey(room));newConv(hub.db,scopeKey(room));sessions.newSession(room)
@@ -1805,7 +1914,7 @@ function shutdown(code=0){
  setTimeout(()=>process.exit(code),80).unref()
 }
 term.on('close',()=>{closed=true;shutdown()})
-term.menuSource=()=>({members:Object.keys(channel(room).members),rooms:Object.keys(ROSTER).filter(r=>r!=='私聊'&&!r.includes(' / ')),model:!!process.env.WK_MODEL})
+term.menuSource=()=>({members:Object.keys(channel(room).members),rooms:Object.keys(ROSTER).filter(r=>r!=='私聊'&&!r.includes(' / ')),model:!!process.env.WK_MODEL,bare:bareMode})
 term.contextLabel=()=>{
  const base=room==='私聊'?`加菲猫 · ${job?.room===room?'忙着呢':process.env.WK_MODEL?(process.env.WK_REMOTE?'远程模型':'本地模型'):'本地记录'}`:`${room}  ${job?.room===room?'工作中':'空闲'}`
  const g=goals.view(room)
@@ -1844,16 +1953,18 @@ feedbackHub.onDeckType=cmd=>{
 }
 feishu.start().catch(e=>show('  └ 飞书手机一键启动失败：'+e.message))
 feishuAssistant.start()
+// 开机跟网关对一次价（3 秒上限，不通就算了，缓存照样能算）：单价不准，成本提示就是骗自己。
+if(process.env.WK_REMOTE)Promise.race([refreshPrices(),wait(3000).then(()=>0)]).catch(()=>{})
 term.start()
 if(term.ttty){
  term.home()
  const dir=root.length<24?root:(root.slice(0,2)+'…'+Array.from(root).slice(-Math.min(20,Math.floor(term.cols/2)-4)).join(''))
- const mode=process.env.WK_MODEL?`加菲猫 · ${process.env.WK_REMOTE?'远程模型':'本地模型'}${guideMode(process.env.WK_MODEL,modelCfg)?' · 指导':''}`:'加菲猫 · 本地记录'
- term.printLines(welcome(term.ink,term.cols,dir,mode,{model:process.env.WK_MODEL?(process.env.WK_MODEL+(tagOf(modelCfg,process.env.WK_MODEL)?`「${tagOf(modelCfg,process.env.WK_MODEL)}」`:'')+(priceOf(process.env.WK_MODEL)?` $${priceOf(process.env.WK_MODEL).in}/$${priceOf(process.env.WK_MODEL).out}`:'')+(process.env.WK_REMOTE?'（远程）':'（本地）')):'没连模型',access:(APPROVAL_MODES.find(x=>x.id===approvalMode)||{}).label||approvalMode,skin:term.ink.name,rows:term.rows}));term.renderInput()
+ const mode=process.env.WK_MODEL?`${bareMode?'无痕':'加菲猫'} · ${process.env.WK_REMOTE?'远程模型':'本地模型'}${!bareMode&&guideMode(process.env.WK_MODEL,modelCfg)?' · 指导':''}`:'加菲猫 · 本地记录'
+ term.printLines(welcome(term.ink,term.cols,dir,mode,{model:process.env.WK_MODEL?(process.env.WK_MODEL+(tagOf(modelCfg,process.env.WK_MODEL)?`「${tagOf(modelCfg,process.env.WK_MODEL)}」`:'')+(priceOf(process.env.WK_MODEL)?` $${priceOf(process.env.WK_MODEL).in}/$${priceOf(process.env.WK_MODEL).out}`:'')+(activeGroup()&&Number.isFinite(groupRatio(activeGroup()))?` ×${groupRatio(activeGroup())} ${activeGroup()}`:'')+(process.env.WK_REMOTE?'（远程）':'（本地）')):'没连模型',access:(APPROVAL_MODES.find(x=>x.id===approvalMode)||{}).label||approvalMode,skin:term.ink.name,rows:term.rows}));term.renderInput()
 }else show(copy.title+'\n'+copy.hello)
 // 开局只留一行状态、一行记忆：细节都能用 /panel /memory /feishu 自己查，
 // 别一上来把五条功能说明书糊在脸上。
-show('  └ 面板 /panel · 长期记忆：'+memoryStats(mem).active+' 条已确认 · 自动捕获：'+(autoMemoryOff()?'关':'开')+' · 飞书'+(feishu.config.enabled?'在线':'关'))
+show('  └ 面板 /panel · 长期记忆：'+memoryStats(mem).active+' 条已确认 · 自动捕获：'+(autoMemoryOff()?'关':'开')+' · 上下文上限：'+(Number(ctxConfig.softCapTokens)>0?Math.round(Number(ctxConfig.softCapTokens)/1000)+'k/轮':'按窗口')+(bareMode?' · 无痕':' · /bare 省着聊')+' · 飞书'+(feishu.config.enabled?'在线':'关'))
 feishuUiReady=true
 for(const l of feishuStatusQueue.splice(0))show(l,{noFeishu:true})
 // 启动恢复：只处理未完成的交接/提问/回答，已 applied 的永不重跑。

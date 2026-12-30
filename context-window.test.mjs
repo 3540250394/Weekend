@@ -58,16 +58,30 @@ test('上下文构建：真超窗时给出可操作提示，临界时下调保�
  const huge='字'.repeat(14000)
  assert.throws(()=>buildContext({system:sys,messages:[pin,{role:'user',content:huge}],window:16384,context:{windowTokens:16384}}),
   e=>e.code==='CONTEXT_OVER'&&/本轮最新内容约/.test(e.message)&&/拆成更小的几段/.test(e.message)&&/windowTokens/.test(e.message))
- // 同样系统提示 + 9.7k 长文换到真实远程窗口：正常构建且长文原样保留
- const ok=buildContext({system:sys,messages:[pin,{role:'user',content:longPrompt}],window:128000,context:{windowTokens:128000,outputReserve:16384}})
+ // 同样系统提示 + 9.7k 长文换到真实远程窗口：正常构建且长文原样保留（softCap 关掉才纯按窗口）
+ const ok=buildContext({system:sys,messages:[pin,{role:'user',content:longPrompt}],window:128000,context:{windowTokens:128000,outputReserve:16384,softCapTokens:0}})
  assert.ok(ok.messages.some(m=>m.content===longPrompt))
  assert.equal(ok.meta.limit,128000)
+ // 软上限：窗口 12.8 万也不许一轮全塞进去，默认 6.4 万就把发送量摁住（聊天不烧冤枉钱）
+ const capped=buildContext({system:'s',messages:[{role:'user',content:'字'.repeat(2000)}],window:128000,context:{windowTokens:128000,softCapTokens:64000}})
+ assert.equal(capped.meta.limit,64000,'softCap 必须压过窗口')
+ const off=buildContext({system:'s',messages:[{role:'user',content:'字'.repeat(2000)}],window:128000,context:{windowTokens:128000,softCapTokens:0}})
+ assert.equal(off.meta.limit,128000,'0 表示关掉软上限')
  // 临界：3000 token 最新块在 4000 窗口下只靠下调输出/安全预留就能放下（旧逻辑会直接抛）
  const tight='字'.repeat(2996)
  const b=buildContext({system:'s',messages:[{role:'user',content:tight}],window:4000,context:{windowTokens:4000}})
  assert.ok(b.messages.some(m=>m.content===tight))
  assert.equal(b.meta.outputReserve,512)
  assert.ok(b.plan.afterTokens<4000)
+})
+
+test('软上限真的会把 13 万历史压下去，不是只改个数',()=>{
+ // 130 条 × 1000 字 ≈ 13 万 token，正是用户那张账单里的量级
+ const history=Array.from({length:130},(_,i)=>({role:i%2?'assistant':'user',content:'汉字'.repeat(500)+i}))
+ const b=buildContext({system:'系统',messages:history,window:128000,context:{windowTokens:128000,softCapTokens:64000,outputReserve:16384}})
+ assert.ok(b.plan.beforeTokens>64000,'压之前确实超过软上限：'+b.plan.beforeTokens)
+ assert.ok(b.plan.afterTokens<64000,'压完必须低于软上限，实际 '+b.plan.afterTokens)
+ assert.ok(b.plan.compressed,'必须真的压过，不能只是算了个数')
 })
 
 test('自动压缩只压本轮之前的历史，本轮提问原文不被摘要吞掉',async()=>{

@@ -42,12 +42,12 @@ export function rulesFor(db,room=''){
 export function readContextConfig(cfg){
  const c=(cfg&&cfg.preferences&&cfg.preferences.context)||{}
  const win=defaultWindowTokens()
- const d={enabled:true,triggerPct:80,targetPct:60,recentTurns:4,windowTokens:win,outputReserve:defaultOutputReserve(process.env,win),toolReserve:512,safety:256,summaryChars:240,autoCompact:true,autoCompactPct:80,compactInstruction:'',layers:{}}
+ const d={enabled:true,triggerPct:80,targetPct:60,recentTurns:4,windowTokens:win,outputReserve:defaultOutputReserve(process.env,win),toolReserve:512,safety:256,summaryChars:240,autoCompact:true,autoCompactPct:80,compactInstruction:'',softCapTokens:+(process.env.WK_SOFT_CAP_TOKENS??64000)||0,layers:{}}
  const out={...d}
  if(typeof c.enabled==='boolean')out.enabled=c.enabled
  if(typeof c.autoCompact==='boolean')out.autoCompact=c.autoCompact
  if(typeof c.compactInstruction==='string')out.compactInstruction=c.compactInstruction
- for(const k of ['triggerPct','targetPct','recentTurns','windowTokens','outputReserve','toolReserve','safety','summaryChars','autoCompactPct'])if(Number.isFinite(c[k]))out[k]=c[k]
+ for(const k of ['triggerPct','targetPct','recentTurns','windowTokens','outputReserve','toolReserve','safety','summaryChars','autoCompactPct','softCapTokens'])if(Number.isFinite(c[k]))out[k]=c[k]
  if(c.layers&&typeof c.layers==='object')out.layers={...c.layers}
  return out
 }
@@ -57,7 +57,7 @@ export function normalizeContextPatch(patch){
   if(['enabled','autoCompact'].includes(k))out[k]=!!v
   else if(['triggerPct','targetPct','autoCompactPct'].includes(k)){const n=Number(v);if(!Number.isFinite(n)||n<5||n>100)throw Error(k+' 需在 5–100 之间');out[k]=Math.round(n)}
   else if(k==='compactInstruction'){const s=String(v??'').trim();if(s.length>2000)throw Error('压缩要求不得超过 2000 字');out[k]=s}
-  else if(['recentTurns','windowTokens','outputReserve','toolReserve','safety','summaryChars'].includes(k)){const n=Number(v);if(!Number.isSafeInteger(n)||n<0)throw Error(k+' 需为非负整数');out[k]=n}
+  else if(['recentTurns','windowTokens','outputReserve','toolReserve','safety','summaryChars','softCapTokens'].includes(k)){const n=Number(v);if(!Number.isSafeInteger(n)||n<0)throw Error(k+' 需为非负整数');out[k]=n}
   else if(k==='layers'&&v&&typeof v==='object')out.layers=v
   else throw Error('未知上下文设置：'+k)
  }

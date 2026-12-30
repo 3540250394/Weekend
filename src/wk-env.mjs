@@ -1,4 +1,7 @@
 import {readFileSync} from 'node:fs'
+import path from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {loadModelConfig,mainModel} from './model-tags.mjs'
 const lines=readFileSync(new URL('../模型.txt',import.meta.url),'utf8').replace(/^\uFEFF/,'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean)
 if(lines.length!==3&&lines.length!==4) throw Error('模型.txt 需要三行（base URL、API key、模型名），可选第四行写模型上下文窗口 tokens')
 process.env.WK_BASE_URL=lines[0].replace(/\/$/,'')
@@ -8,6 +11,9 @@ if(lines[3]&&!process.env.WK_WINDOW_TOKENS&&!process.env.WK_CONTEXT_WINDOW)proce
 const {remoteChat}=await import('./remote-chat.mjs')
 const {setRemote}=await import('../provider.mjs')
 // 先落 env，再绑定：remoteChat 收到的模型名是函数，/model 改 env 后同一个实例立刻用新模型
-process.env.WK_MODEL=lines[2]
+// 主力模型（models.json 的 main）优先：标记过主力就不用改 模型.txt，开机自动是它。
+const home=process.env.WK_HOME?path.resolve(process.env.WK_HOME):fileURLToPath(new URL('../data/',import.meta.url))
+const main=mainModel(loadModelConfig(path.join(home,'models.json')))
+process.env.WK_MODEL=main||lines[2]
 setRemote(remoteChat(()=>process.env.WK_MODEL||lines[2],process.env.WK_BASE_URL,lines[1]))
 process.env.WK_REMOTE='1'

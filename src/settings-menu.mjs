@@ -10,10 +10,11 @@ export const ACCESS_FIELDS={
  extraRoots:{label:'额外只读目录',addHint:'允许模型只读的工作目录外路径',addVerb:'root',removeVerb:'unroot',placeholder:'D:/work/project'},
 }
 export const CONTEXT_FIELDS={
- triggerPct:{label:'触发水位',kind:'int',hint:'自动压缩触发百分比，1–100，须大于目标水位'},
- targetPct:{label:'目标水位',kind:'int',hint:'压缩后保留百分比，1–100，须小于触发水位'},
- autoCompactPct:{label:'自动压缩水位',kind:'int',hint:'自动压缩百分比，5–100'},
- compactInstruction:{label:'压缩要求',kind:'text',hint:'压缩时优先保留的内容'},
+ triggerPct:{label:'触发水位',kind:'int',def:80,hint:'自动压缩触发百分比，1–100，须大于目标水位'},
+ targetPct:{label:'目标水位',kind:'int',def:60,hint:'压缩后保留百分比，1–100，须小于触发水位'},
+ autoCompactPct:{label:'自动压缩水位',kind:'int',def:80,hint:'自动压缩百分比，5–100'},
+ softCapTokens:{label:'每轮上限',kind:'int',def:64000,hint:'每轮最多发送多少 token（窗口再大也别全塞进去）；64000 够聊天，长任务可调大，0 表示只按窗口'},
+ compactInstruction:{label:'压缩要求',kind:'text',def:'未设',hint:'压缩时优先保留的内容'},
 }
 const num=(i,title,meta,id)=>({id,title:`${i+1}. ${title}`,meta:meta||'',hay:`${title} ${meta||''} ${id}`})
 
@@ -57,15 +58,19 @@ export function menuFor(key,ctx={}){
   return {...base,freeInput:true,placeholder:cfg.placeholder,
    title:`添加${cfg.label} · 直接输入`,hint:'直接输入内容 · Enter 确认 · Esc 返回',items:[]}
  }
- if(key==='context')return {...base,title:'上下文与压缩 · ↑↓/数字选择',items:[
+ if(key==='context'){
+  // 编号跟着字段数走，加一项不用再手改后面那几个数字（否则数字键会和看到的序号错位）
+  const fields=Object.entries(CONTEXT_FIELDS)
+  const n=fields.length+2
+  return {...base,title:'上下文与压缩 · ↑↓/数字选择',items:[
   num(0,`上下文压缩：${cx.enabled===false?'关':'开'}`,'开关自动压缩总闸','toggle:context:enabled'),
   num(1,`自动压缩：${cx.autoCompact===false?'关':'开'}`,'达到水位自动压缩','toggle:context:autoCompact'),
-  ...Object.entries(CONTEXT_FIELDS).map(([f,cfg],i)=>num(i+2,`${cfg.label}（${cx[f]??(f==='compactInstruction'?'未设':f==='triggerPct'?80:f==='targetPct'?60:80)}）`,cfg.hint,`open:context.input:${f}`)),
-  num(6,'查看当前设置与规则','','context.show'),
-  num(7,'查看压缩记录','','context.audit'),
-  num(8,'清除频道临时规则','','context.clear'),
-  num(9,'返回总设置','','back'),
- ]}
+  ...fields.map(([f,cfg],i)=>num(i+2,`${cfg.label}（${cx[f]??cfg.def??''}）`,cfg.hint,`open:context.input:${f}`)),
+  num(n,'查看当前设置与规则','','context.show'),
+  num(n+1,'查看压缩记录','','context.audit'),
+  num(n+2,'清除频道临时规则','','context.clear'),
+  num(n+3,'返回总设置','','back'),
+ ]}}
  if(key.startsWith('context.input:')){
   const field=key.slice('context.input:'.length),cfg=CONTEXT_FIELDS[field]
   if(!cfg)return null

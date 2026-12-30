@@ -16,7 +16,10 @@ export function defaultOutputReserve(env=process.env,windowTokens=defaultWindowT
  // 请求里实际带了 max_tokens=16384：输入+输出必须一起放进窗口，不能只留 1024 装样子
  return Math.max(1024,Math.min(maxOut,Math.floor(windowTokens*0.25)))
 }
-export const DEFAULT_CONTEXT={enabled:true,triggerPct:80,targetPct:60,recentTurns:4,windowTokens:defaultWindowTokens(),outputReserve:defaultOutputReserve(),toolReserve:512,safety:256,autoCompact:true,autoCompactPct:80,compactInstruction:''}
+export const DEFAULT_CONTEXT={enabled:true,triggerPct:80,targetPct:60,recentTurns:4,windowTokens:defaultWindowTokens(),outputReserve:defaultOutputReserve(),toolReserve:512,safety:256,autoCompact:true,autoCompactPct:80,compactInstruction:'',
+ // 每轮发送软上限：窗口 12.8 万不等于可以每轮塞 13 万，聊天一轮一毛五纯属冤枉钱。
+ // 6.4 万够日常对话和中等任务；干长活时临时 /settings 调到 120000 或设 0 关掉。
+ softCapTokens:+(process.env.WK_SOFT_CAP_TOKENS??64000)||0}
 export const LAYERS=['PIN','KEEP','SUMMARY','INDEX','RELOAD','DROP']
 export const isCjk=cp=>(cp>=0x2e80&&cp<=0x9fff)||(cp>=0xf900&&cp<=0xfaff)||(cp>=0xff00&&cp<=0xffef)||(cp>=0x20000&&cp<=0x2fa1f)||(cp>=0x3000&&cp<=0x303f)
 const tokStrCache=new Map(),msgTokCache=new WeakMap()
@@ -197,7 +200,11 @@ export function buildContext(opts={}){
 function buildContextCore({system='',messages=[],context,policy={},tools=[],toolsCost=0,window,reason='request'}={}){
  const cfg={...DEFAULT_CONTEXT,...(context||{}),...(policy.config||{})}
  if(policy.enabled===false)cfg.enabled=false
- const limit=Math.max(256,Number.isFinite(Number(window))?Number(window):(Number(cfg.windowTokens)>0?Number(cfg.windowTokens):defaultWindowTokens()))
+ const windowLimit=Math.max(256,Number.isFinite(Number(window))?Number(window):(Number(cfg.windowTokens)>0?Number(cfg.windowTokens):defaultWindowTokens()))
+ // 软上限：窗口再大也不许每轮都塞十几万——聊天不是跑批处理，一轮一毛五谁顶得住。
+ // 0 表示关（只按窗口走）。取窗口与软上限里小的那个。
+ const softCap=Number(cfg.softCapTokens||0)
+ const limit=softCap>0?Math.min(windowLimit,Math.max(4096,softCap)):windowLimit
  let output=Math.max(0,cfg.outputReserve??defaultOutputReserve(process.env,limit))
  output=Math.min(output,Math.max(0,Math.floor(limit*0.35))) // 输出预留不得超过窗口三成，防止小窗口配置把输入预算压成 0
  let toolCost=Math.max(0,tools.length?cfg.toolReserve??512:0,toolsCost||0)

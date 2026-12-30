@@ -3,22 +3,27 @@
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs'
 import path from 'node:path'
 
-export function emptyModelConfig(){return {tags:{},exec:''}}
+export function emptyModelConfig(){return {tags:{},exec:'',main:'',group:''}}
 export function loadModelConfig(file){
  try{
   const j=JSON.parse(readFileSync(file,'utf8'))
   const tags={}
   for(const [k,v] of Object.entries(j?.tags||{})){const t=String(v??'').trim();if(k&&t)tags[String(k)]=t}
-  return {tags,exec:String(j?.exec??'').trim()}
+  return {tags,exec:String(j?.exec??'').trim(),main:String(j?.main??'').trim(),group:String(j?.group??'').trim()}
  }catch{return emptyModelConfig()}
 }
 export function saveModelConfig(file,cfg){
  try{
   mkdirSync(path.dirname(file),{recursive:true})
-  writeFileSync(file,JSON.stringify({tags:cfg?.tags||{},exec:String(cfg?.exec||'').trim()},null,2),'utf8')
+  writeFileSync(file,JSON.stringify({main:String(cfg?.main||'').trim(),tags:cfg?.tags||{},exec:String(cfg?.exec||'').trim(),group:String(cfg?.group||'').trim()},null,2),'utf8')
   return true
  }catch{return false}
 }
+// 分组：账单上的 “Antigravity_Cheap 0.73x” 就是它。同一个模型换组能差 8 倍，不记下来账就算不准。
+export function setGroup(cfg,name){return {...(cfg||emptyModelConfig()),group:String(name||'').trim()}}
+// 主力模型：开机默认就是这个，不用每次敲 /model。空着就退回 模型.txt 第三行。
+export function setMain(cfg,name){return {...(cfg||emptyModelConfig()),main:String(name||'').trim()}}
+export function mainModel(cfg){return String(cfg?.main||'').trim()}
 export function setTag(cfg,name,tag){
  const key=String(name||'').trim(),t=String(tag||'').trim()
  const tags={...(cfg?.tags||{})}

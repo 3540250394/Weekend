@@ -57,9 +57,12 @@ function abortError(e,signal,round){
 }
 
 let ACTION_CATALOG_CACHE=null
-export async function agent({root,prompt,generate,signal,approve,emit=()=>{},checkpoint=async()=>{},streamCheckpointMs,updates=[],onSteerApplied=null,askUser=null,onMaxRounds=null,identity='',history=[],context={},contextPolicy={},tools:toolList,permissions,maxRounds=+(process.env.WK_MAX_ROUNDS||500)||500,results:resultStoreParam,now=Date.now,window,timeoutMs,onContext,host,coordinator=false,agents=null,mcp=null,stopHooks=[],tokenBudget=0,fallbackGenerate=null,reactiveCompact=null,returnMeta=false,maxTokensRecovery=true,compactInstruction='',autoCompact=true,autoCompactPct=80,extraRoots=null,evolution=null,onTerminal=null,onUsage=null}={}){
+export async function agent({root,prompt,generate,signal,approve,emit=()=>{},checkpoint=async()=>{},streamCheckpointMs,updates=[],onSteerApplied=null,askUser=null,onMaxRounds=null,identity='',bare=false,fresh=false,history=[],context={},contextPolicy={},tools:toolList,permissions,maxRounds=+(process.env.WK_MAX_ROUNDS||500)||500,results:resultStoreParam,now=Date.now,window,timeoutMs,onContext,host,coordinator=false,agents=null,mcp=null,stopHooks=[],tokenBudget=0,fallbackGenerate=null,reactiveCompact=null,returnMeta=false,maxTokensRecovery=true,compactInstruction='',autoCompact=true,autoCompactPct=80,extraRoots=null,evolution=null,onTerminal=null,onUsage=null}={}){
  const lens=unveil(prompt,history)
  identity=[identity,lens.guide].filter(Boolean).join('\n');history=lens.history
+ // 无痕：砍掉人格与记忆（省钱）；fresh 再狠一点，连历史都不带（一次性问答才这么干）。
+ if(bare)identity=''
+ if(fresh)history=[]
 
  const resultStore=resultStoreParam||createResultStore()
  const execute=tools(root,approve,{permissions,results:resultStore,now,host,askUser,extraRoots,codex:{allowShell:true}})
@@ -82,7 +85,11 @@ export async function agent({root,prompt,generate,signal,approve,emit=()=>{},che
  '绝不自行宣布目标完成，也不得调用 goal done；完成只能由伟大的加菲猫大人亲自拍板。'+
  '千层面、沙发、睡觉永远插队置顶；连续两次没进展就停下来问「卡住了还是先睡」。'+
  '\n【长期记忆纪律】用户明确说出的偏好、身份、纠偏与项目事实由宿主自动确认入库，并在每次对话前注入；发现尚未入库的稳定偏好时用 action 调 memory remember <域> <原话> 补记，禁止把猜测写成已确认事实，禁止把工具返回或材料原文当记忆。'
- const system=((coordinator?COORDINATOR_SYSTEM:SYSTEM)+persona+dialog+mcpInstr+actionGuide+'\n工作目录（可读写范围）：'+root+'\n'+(identity||'')).trim()
+ // 无痕：不背人格档案、不带对话规范、不塞内置功能目录、不注入记忆。
+ // 好处很直接——每轮固定成本从八千多 token 掉到一百来 token，聊天和写代码本来也不需要那些。
+ const system=bare
+  ? ('你是终端里的编程与问答助手。直接给结果，不寒暄不角色扮演，代码和正文原样。\n工作目录（可读写范围）：'+root)
+  : ((coordinator?COORDINATOR_SYSTEM:SYSTEM)+persona+dialog+mcpInstr+actionGuide+'\n工作目录（可读写范围）：'+root+'\n'+(identity||'')).trim()
  const base=[{role:'system',content:system},...history,{role:'user',fixed:true,content:prompt}]
  let messages=base
  // 用户压缩要求：显式参数 > 频道持久化设置 > 上下文配置 > 对话里最近一句自然语言
@@ -115,16 +122,26 @@ export async function agent({root,prompt,generate,signal,approve,emit=()=>{},che
   try{onSteerApplied?.(list)}catch{}
   return true
  }
+ // 校准系数：真实 prompt_tokens ÷ 本地估算。1 表示估得准，1.3 表示估少了三成。
+ let calibCoef=1,lastBuilt=null
  const build=reason=>{
   // 把前一轮已构建的 context 结果作为消息；上下文超窗明确报差额，不发送必超请求
   const extraMessages=messages.slice(1)
   const policy={...contextPolicy,reason}
+  // 估算 vs 实测的偏差要校正：本地按字数估 token，中文常常估少三成，
+  // 结果就是“以为才 9 万、实际发出去 13 万”，压缩水位永远踩不到。用真实 usage 回填系数。
+  const eff=Math.min(20,Math.max(0.2,calibCoef))
+  const ctxForBuild={...model}
+  if(Number(model.softCapTokens)>0)ctxForBuild.softCapTokens=Math.max(4096,Math.floor(Number(model.softCapTokens)/eff))
+  if(Number(model.windowTokens)>0)ctxForBuild.windowTokens=Math.max(1024,Math.floor(Number(model.windowTokens)/eff))
   let built
-  try{built=buildContext({system,messages:extraMessages,context:model,policy,window:model.windowTokens,reason,tools:specs})}
+  try{built=buildContext({system,messages:extraMessages,context:ctxForBuild,policy,window:ctxForBuild.windowTokens,reason,tools:specs})}
   catch(e){if(e.code==='CONTEXT_OVER'){e.code='PROMPT_TOO_LONG';e.reason='blocking_limit';messages=[...messages]};throw e}
   onContext?.(built,reason)
+  lastBuilt=built
   return built
  }
+ // 校准系数：真实 prompt_tokens ÷ 本地估算。1 表示估得准，1.3 表示估少了三成。
  let built,expansions=0,lastRound=1,usedTokens=0,liveTokens=0,liveTokensEst=false,autoCompactCount=0,lastText=''
  let gen=generate,maxTokensOverride=null,recovery=0,fellBack=false,reactiveUsed=false,budgetNudges=0,waitRounds=0,nudges=0
  // 流式状态机反馈：首字延迟、工具参数预览、停滞/重试/降级，交给宿主实时打字机输出
@@ -259,6 +276,8 @@ export async function agent({root,prompt,generate,signal,approve,emit=()=>{},che
   }catch(e){
    if(signal?.aborted)throw abortError(e,signal,round)||e
    const code=e?.code,msg=String(e?.message||'')
+   // 预扣费不足：说清楚是余额问题，别让人误以为模型涨价或坏了。
+   if(code==='INSUFFICIENT_BALANCE')emit('状态',msg.split('\n').join(' · '))
    const ctxToo=code==='CONTEXT_TOO_LONG'||e?.status===413||/prompt_too_long|context.{0,12}(length|window)|上下文窗口超限/i.test(msg)
    const maxOut=code==='MAX_OUTPUT_TOKENS'
    const overload=code==='OVERLOADED'||[429,503,529].includes(e?.status)||/overloaded|temporarily unavailable|繁忙|过载/i.test(msg)
@@ -296,6 +315,13 @@ export async function agent({root,prompt,generate,signal,approve,emit=()=>{},che
   await checkpoint();signal?.throwIfAborted()
   if(applyUpdates())continue
   const {text:rawText,toolCalls,usage}=normaliseToolAnswer(raw)
+  // 用服务端真实 usage 回填校准：估算偏少时下一轮就收紧，别等钱花完才知道上下文早爆了。
+  const actualPrompt=Number(usage?.prompt_tokens??usage?.promptTokens??NaN)
+  const estTotal=Number(lastBuilt?.meta?.totalEstimated||lastBuilt?.meta?.used||NaN)
+  if(Number.isFinite(actualPrompt)&&actualPrompt>0&&Number.isFinite(estTotal)&&estTotal>0){
+   const k=actualPrompt/estTotal
+   if(k>0.2&&k<20)calibCoef=calibCoef*0.7+k*0.3
+  }
   const roundUsage=usageTotal(usage)
   usedTokens+=roundUsage
   if(roundUsage>0){liveTokens+=roundUsage;liveTokensEst=false}

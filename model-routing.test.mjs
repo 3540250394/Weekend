@@ -90,8 +90,12 @@ test('单价：确认过的模型按百万计价，未知模型不编价格',()=
  assert.deepEqual(priceOf('claude-opus-5-5'),{in:4,out:20})
  assert.deepEqual(priceOf('deepseek-v4.1-flash-1214'),{in:1,out:4})
  assert.deepEqual(priceOf('claude-opus-5-5-20260101'),{in:4,out:20},'带日期后缀也要认出来')
- assert.equal(priceOf('gpt-6.3-astra'),null,'没确认的报价不给，免得报错钱')
- assert.equal(costOf('gpt-6.3-astra',1000,100),null)
+ assert.equal(priceOf('gpt-6.3-astra').in,8,'6.3 的价是从网关计价式 p*8+c*40 读出来的')
+ assert.equal(priceOf('gpt-6.3-astra').out,40)
+ assert.equal(priceOf('gemini-4-hydrogen').in,1.5)
+ assert.equal(priceOf('gemini-4-hydrogen').out,7.5)
+ assert.equal(priceOf('some-unknown-model-9'),null,'没确认的报价不给，免得报错钱')
+ assert.equal(costOf('some-unknown-model-9',1000,100),null)
 })
 
 test('成本：52 万输入按 $4/M 就是两块起，正是账单上那一美元级开销的由来',()=>{
@@ -108,9 +112,9 @@ test('成本提示：一行话说清模型、token 和钱，缺单价只报 toke
  assert.match(line,/524k token/)
  assert.match(line,/\$2\./)
  assert.match(line,/\$4\/\$20/)
- const unknown=usageLine('gpt-6.3-astra',200000,10)
+ const unknown=usageLine('some-unknown-model-9',200000,10)
  assert.match(unknown,/200k token/)
- assert.equal(/\$/.test(unknown.replace('gpt-6.3-astra','')),false,'没单价不许出现金额')
+ assert.equal(/\$/.test(unknown.replace('some-unknown-model-9','')),false,'没单价不许出现金额')
  assert.equal(formatCost(0.000136),'$0.000136')
  assert.equal(formatCost(1.0425),'$1.042')
 })
@@ -147,4 +151,180 @@ test('用量回调：主循环拿到真实 usage，才能当场算钱（52 万�
   const usd=costOf(seen[0].model,seen[0].usage.prompt_tokens,seen[0].usage.completion_tokens)
   assert.ok(usd>2.0,'52 万输入按 $4/M 必须算出两美元级，不能再静默')
  }finally{rmSync(dir,{recursive:true,force:true})}
+})
+
+test('主力模型：存进 models.json，开机优先于 模型.txt，且不弄丢标记和底座',async()=>{
+ const {mkdtempSync,rmSync,writeFileSync}=await import('node:fs')
+ const {tmpdir}=await import('node:os')
+ const {join}=await import('node:path')
+ const {loadModelConfig,saveModelConfig,setMain,mainModel,setTag,setExec}=await import('./src/model-tags.mjs')
+ const dir=mkdtempSync(join(tmpdir(),'wk-main-'))
+ const f=join(dir,'models.json')
+ try{
+  const cfg=setMain(setExec(setTag(loadModelConfig(f),'gpt-6.3-astra','持续模式与小说'),'deepseek-v4.1-flash-1214'),'gemini-4-hydrogen')
+  assert.ok(saveModelConfig(f,cfg),'必须写得进去')
+  const back=loadModelConfig(f)
+  assert.equal(mainModel(back),'gemini-4-hydrogen','主力读回来还是它')
+  assert.equal(back.exec,'deepseek-v4.1-flash-1214','设主力不能把执行底座弄丢')
+  assert.equal(back.tags['gpt-6.3-astra'],'持续模式与小说','设主力不能把标记弄丢')
+  // 老版本写的文件没有 main 字段，读出来必须是空字符串而不是崩
+  writeFileSync(f,JSON.stringify({tags:{x:'y'},exec:'e'}),'utf8')
+  assert.equal(mainModel(loadModelConfig(f)),'','老配置没有 main 就是空')
+  // 取消主力
+  assert.equal(mainModel(setMain(back,'')),'')
+ }finally{rmSync(dir,{recursive:true,force:true})}
+})
+
+test('主力模型优先：models.json 的 main 压过 模型.txt 第三行（开机不用再敲 /model）',()=>{
+ // wk-env 的取值规则复刻：main 有值就赢，没值才退 模型.txt
+ const decide=(main,fromFile)=>main||fromFile
+ assert.equal(decide('gemini-4-hydrogen','claude-opus-5-5'),'gemini-4-hydrogen')
+ assert.equal(decide('','claude-opus-5-5'),'claude-opus-5-5')
+})
+
+test('计价式解析：网关的 p*4+c*20 就是 $4/$20 每百万，多档取第一档',async()=>{
+ const {parseBillingExpr,pricesFromPricing}=await import('./src/model-cost.mjs')
+ assert.deepEqual(parseBillingExpr('tier("base", p * 4 + c * 20 + cr * 0.2 + cc * 5 + cc1h * 8)'),{in:4,out:20})
+ assert.deepEqual(parseBillingExpr('tier("base", p * 1.5 + c * 7.5 + cr * 0.075)'),{in:1.5,out:7.5})
+ // deepseek 分时段：工作日高峰 p*2+c*8、其余 p*1+c*4。取最便宜那档（$1/$4），
+ // 账单明细列写的就是 base2 · $1/$4/M，跟这个对得上。
+ assert.deepEqual(parseBillingExpr('((weekday("Asia/Shanghai") >= 1)) ? (tier("base", p * 2 + c * 8 + cr * 0.04)) : (tier("base2", p * 1 + c * 4 + cr * 0.02))'),{in:1,out:4})
+ // 6.3 按上下文长度分档：短的 $8/$40、超 272k 的 $16/$60。取 $8/$40。
+ assert.deepEqual(parseBillingExpr('((len <= 272000)) ? (tier("base", p * 8 + c * 40)) : (tier("long", p * 16 + c * 60))'),{in:8,out:40})
+ assert.equal(parseBillingExpr(''),null)
+ assert.equal(parseBillingExpr('按次计费'),null)
+ const table=pricesFromPricing([{model_name:'A-Model',billing_expr:'tier("base", p * 3 + c * 9)'},{model_name:'B-Model'},{model_name:'C-Model',billing_expr:'tier("base", p * 0.5 + c * 2)'}])
+ assert.deepEqual(Object.keys(table).sort(),['a-model','c-model'],'没有计价式的模型不进表，不能凭空给价')
+ assert.deepEqual(table['a-model'],{in:3,out:9})
+})
+
+test('动态价：网关抓来的表压过内置表，灌脏数据不许污染',async()=>{
+ const {setPrices,priceOf,dynamicPrices}=await import('./src/model-cost.mjs')
+ try{
+  setPrices({'Gemini-4-Hydrogen':{in:0.9,out:4.2},'bad':{in:'x',out:1},'':{in:1,out:1}})
+  assert.deepEqual(Object.keys(dynamicPrices()),['gemini-4-hydrogen'],'脏数据和小写归一各测一次')
+  assert.deepEqual(priceOf('gemini-4-hydrogen'),{in:0.9,out:4.2},'动态表优先')
+  assert.deepEqual(priceOf('claude-opus-5-5'),{in:4,out:20},'没被覆盖的仍走内置表')
+ }finally{setPrices({})}
+ assert.deepEqual(priceOf('gemini-4-hydrogen'),{in:1.5,out:7.5},'清空动态表后回到内置价')
+})
+
+test('分组倍率：账单上那个 0.73x 必须乘进去，不乘就是报假账',async()=>{
+ const {setGroups,setActiveGroup,groupRatio,priceOf,rawPriceOfModel,costOf}=await import('./src/model-cost.mjs')
+ try{
+  setGroups({Antigravity_Cheap:0.73,Codex_Astra:0.15,Kiro:0.48})
+  setActiveGroup('Antigravity_Cheap')
+  assert.equal(groupRatio('Antigravity_Cheap'),0.73)
+  assert.deepEqual(rawPriceOfModel('gemini-4-hydrogen'),{in:1.5,out:7.5},'原价还是 $1.5/$7.5')
+  const p=priceOf('gemini-4-hydrogen')
+  assert.ok(Math.abs(p.in-1.095)<1e-6,'$1.5 × 0.73 = $1.095')
+  assert.ok(Math.abs(p.out-5.475)<1e-6,'$7.5 × 0.73 = $5.475')
+  // 对账锚点（一条真实账单，已去掉账号与时间）：130,189 入 / 4,699 出 / Antigravity_Cheap 0.73x / $0.168284
+  const usd=costOf('gemini-4-hydrogen',130189,4699)
+  assert.ok(Math.abs(usd-0.168284)<1e-6,'必须算出账单上的 $0.168284，实得 '+usd)
+  // 6.3 走 Codex_Astra（0.15x）：$8/$40 被打到 $1.2/$6，和 hydrogen 几乎同价
+  setActiveGroup('Codex_Astra')
+  const usd63=costOf('gpt-6.3-astra',130189,4699)
+  assert.ok(usd63>0.18&&usd63<0.19,'同一份量 6.3 约 $0.184：'+usd63)
+  assert.ok(usd63/usd<1.15,'6.3 走 Astra 只比 hydrogen 贵一成——这才是它看着“最便宜”的原因')
+  // 换个贵通道立刻就露馅：OpenAI 4.5x
+  setGroups({OpenAI:4.5})
+  setActiveGroup('OpenAI')
+  const dear=costOf('gpt-6.3-astra',130189,4699)
+  assert.ok(dear/usd63>25,'同模型换组能差 25 倍以上：'+dear)
+ }finally{setGroups({});setActiveGroup('')}
+})
+
+test('通道归属：模型不走这个组就不能硬乘，否则 6.3 会被算成 $5.84（真实 $1.2）',async()=>{
+ const {setGroups,setActiveGroup,setModelGroups,groupApplies,priceOf}=await import('./src/model-cost.mjs')
+ try{
+  setGroups({Antigravity_Cheap:0.73,Codex_Astra:0.15})
+  setModelGroups({
+   'gemini-4-hydrogen':['Antigravity_Cheap','FullPrice'],
+   'gpt-6.3-astra':['Codex_Astra','Codex_Cheap','FullPrice'],
+  })
+  setActiveGroup('Antigravity_Cheap')
+  assert.equal(groupApplies('gemini-4-hydrogen'),true,'hydrogen 确实走 Antigravity_Cheap')
+  assert.equal(groupApplies('gpt-6.3-astra'),false,'6.3 不走这个组，不能拿 0.73 乘它')
+  assert.deepEqual(priceOf('gpt-6.3-astra'),{in:8,out:40},'不打折就是原价')
+  setActiveGroup('Codex_Astra')
+  assert.deepEqual(priceOf('gpt-6.3-astra'),{in:1.2,out:6},'6.3 走自己的 0.15x 通道：$1.2/$6')
+  assert.deepEqual(priceOf('gemini-4-hydrogen'),{in:1.5,out:7.5},'hydrogen 反过来也不沾 6.3 的组')
+ }finally{setGroups({});setModelGroups({});setActiveGroup('')}
+})
+
+test('体积告警：预扣费 403 里那个 16k 输出上限，调小就能过',()=>{
+ // 不是断言代码，是把“余额 0.238 能跑什么”钉在测试里，免得下次又有人把默认值调大
+ const need=(out)=>out*7.5/1e6+24280*1.5/1e6
+ assert.ok(need(16384)<0.2,'默认 16384 输出上限，hydrogen 押金约 $0.16，比 opus 的 $0.42 省一半多')
+ assert.ok(need(16384)>0.15)
+ assert.ok(need(4096)<0.08,'压到 4096 之后押金不到 $0.08，余额见底也能跑')
+})
+
+test('无痕：system 从万把字掉到一百来字，历史也不带进去',async()=>{
+ const {agent}=await import('./agent-loop.mjs')
+ const {mkdtempSync,rmSync}=await import('node:fs')
+ const {tmpdir}=await import('node:os')
+ const {join}=await import('node:path')
+ const dir=mkdtempSync(join(tmpdir(),'wk-bare-'))
+ const shot=async opts=>{
+  let sys='',count=0
+  const fakeGenerate=async msgs=>{
+   if(!sys){sys=String(msgs[0]?.content||'');count=msgs.length}
+   return {content:'好',toolCalls:null,usage:{prompt_tokens:120,completion_tokens:2},model:'x'}
+  }
+  await agent({root:dir,prompt:'说一句',generate:fakeGenerate,tools:[],maxRounds:1,autoCompact:false,...opts})
+  return {sys,count}
+ }
+ try{
+  const oldHistory=Array.from({length:6},(_,i)=>({role:i%2?'assistant':'user',content:'很久以前说过的话'.repeat(40)+i}))
+  const fat=await shot({context:{softCapTokens:24000},identity:'【人格档案】加菲猫喵'.repeat(50),history:oldHistory})
+  const thin=await shot({context:{softCapTokens:24000},bare:true,history:oldHistory})
+  const once=await shot({context:{softCapTokens:24000},bare:true,fresh:true,history:oldHistory})
+  assert.ok(fat.sys.length>1200,'正常模式的 system 怎么也得有上千字：'+fat.sys.length)
+  assert.ok(thin.sys.length<400,'无痕的 system 必须只剩一句话：'+thin.sys.length)
+  assert.ok(fat.sys.length>thin.sys.length*5,'无痕至少得砍掉八成：'+fat.sys.length+' vs '+thin.sys.length)
+  assert.equal(thin.count,8,'无痕默认保历史，改代码要多轮迭代：system + 6 条历史 + 本轮')
+  assert.equal(once.count,2,'/bare alone 才是不带历史：只有 system + 本轮提问两条')
+  assert.equal(/人格档案|加菲猫专属对话规范|内置功能/.test(thin.sys),false,'无痕不许偷偷夹带人格与功能目录')
+ }finally{rmSync(dir,{recursive:true,force:true})}
+})
+
+test('界面：/bare 得在 / 菜单、Tab 补全、help 里都看得见，模型不许自己切',async()=>{
+ const {BASIC,PRIMARY,AI_BLOCKED,ACTIONS}=await import('./src/registry.mjs')
+ assert.ok(BASIC.includes('bare'),'BASIC 决定 / 菜单与补全，漏了就等于这功能不存在')
+ assert.ok(PRIMARY.includes('/bare'))
+ assert.ok(AI_BLOCKED.has('bare'),'省不省钱是人决定的，不能让模型自作主张切')
+ const a=ACTIONS.find(x=>x.id==='bare')
+ assert.equal(a.cmds[0],'bare')
+ assert.equal(a.label,'无痕会话')
+ assert.ok(a.help.includes('省钱')&&a.help.includes('24k'))
+})
+
+test('预扣费 403：说人话，指出是余额不够而不是模型坏了或涨价',async()=>{
+ const {remoteChat}=await import('./src/remote-chat.mjs')
+ const original=globalThis.fetch
+ const body=JSON.stringify({error:{message:'预扣费额度失败, 用户剩余额度: ＄0.238240, 需要预扣费额度: ＄0.4248'}})
+ globalThis.fetch=async()=>new Response(body,{status:403,headers:{'content-type':'application/json'}})
+ try{
+  const chat=remoteChat('claude-opus-5-5','https://fake.invalid/v1','k')
+  await assert.rejects(()=>chat([{role:'user',content:'hi'}],new AbortController().signal,()=>{}),e=>{
+   assert.equal(e.code,'INSUFFICIENT_BALANCE','必须打上专用错误码')
+   assert.match(e.message,/额度不够/)
+   assert.match(e.message,/预扣/)
+   assert.match(e.message,/0\.4248/)
+   assert.match(e.message,/0\.238/)
+   assert.match(e.message,/不是模型坏了/)
+   assert.match(e.message,/deepseek/)
+   assert.match(e.message,/WK_MAX_TOKENS/)
+   return true
+  })
+ }finally{globalThis.fetch=original}
+})
+
+test('预扣基数：16384 输出按 $20/M 就是 $0.33，加上两万多输入正好是那条 403 的数',()=>{
+ const out=16384*20/1e6
+ const input=24280*4/1e6
+ assert.ok(Math.abs((out+input)-0.4248)<0.01,'预扣 ≈ 输出预留 + 输入实算：'+(out+input))
+ assert.ok(out>0.32,'光输出预留就三毛三，这才是余额被卡住的真原因')
 })

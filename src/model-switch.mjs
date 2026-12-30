@@ -18,14 +18,15 @@ export function resolveModel(want,rows=[]){
  if(hit.length===1)return hit[0]
  return w
 }
-export function modelListText({current='',remote=false,rows=[],error='',tags={},exec='',guide=false}){
+export function modelListText({current='',remote=false,rows=[],error='',tags={},exec='',guide=false,main=''}){
  const head=`当前模型：${current||'（未连接）'}${remote?' · 远程 API':current?' · 本地 Ollama':''}`
  const execLine=exec?`执行底座：${exec} · 子代理/车道/群聊/飞书复盘走它`: ''
  const guideLine=guide?`分工：指导模式 · 主模型只定方向、给提示、审查产出，命令/构建/改文件交给底座`: ''
- const lines=[head,...(execLine?[execLine]:[]),...(guideLine?[guideLine]:[])]
+ const mainLine=`主力模型：${main||'（未设，开机跟着 模型.txt）'}${main?' · 开机就是它':''}`
+ const lines=[head,mainLine,...(execLine?[execLine]:[]),...(guideLine?[guideLine]:[])]
  if(!rows.length)return [...lines,`拉不到候选清单${error?'：'+error:''}`,'直接写名字也能切：/model claude-opus-5-5'].join('\n')
  const shown=rows.slice(0,60)
- const mark=m=>[String(tags?.[m]||'').trim(),m===exec?'执行底座':''].filter(Boolean).join(' · ')
+ const mark=m=>[String(tags?.[m]||'').trim(),m===main?'主力':'',m===exec?'执行底座':''].filter(Boolean).join(' · ')
  return [...lines,`候选 ${shown.length}/${rows.length} 个（/model 序号 或 /model 名字 直接切）`,
   ...shown.map((m,i)=>{
    const extra=mark(m)

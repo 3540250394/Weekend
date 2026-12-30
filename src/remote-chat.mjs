@@ -26,7 +26,9 @@ export function remoteChat(model,base,key,options={}){
   })
   try{
   const extra={...thinking,...(Number.isFinite(req.maxOutputTokens)&&req.maxOutputTokens>0?{max_tokens:req.maxOutputTokens}:{}),...(Array.isArray(req.tools)&&req.tools.length?{tools:req.tools}:{})}
-  const post=(add,stream,sig=combined)=>fetch(endpoint,{method:'POST',redirect:'error',signal:sig,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:current(),messages,stream,...add})})
+  const post=(add,stream,sig=combined)=>fetch(endpoint,{method:'POST',redirect:'error',signal:sig,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:current(),messages,stream,
+   // 流式默认不吐 usage：不主动要，这一轮花了多少 token 就永远不知道，成本就是黑的
+   ...(stream?{stream_options:{include_usage:true}}:{}),...add})})
   const request=(add,stream,sig)=>withRetry(()=>post(add,stream,sig),{signal:sig||combined,onRetry:info=>onEvent({type:'retry',...info})})
   response=await request(extra,true)
   if(!response.ok){
@@ -42,6 +44,16 @@ export function remoteChat(model,base,key,options={}){
    if(!response.ok){
     const st=response.status
     const clean=detail.replace(/\s+/g,' ').trim()
+    // 预扣费失败：网关会先按「输入 + max_tokens 全额输出」预留额度，余额不够就直接 403。
+    // 这不是模型坏了、也不是涨价，必须说人话，否则用户只会看到一串 HTTP 403 加英文 JSON。
+    const quota=/预扣|额度|balance|insufficient|quota|credit/i.test(clean)
+    const need=(clean.match(/需要预扣费额度[:：]?\s*[＄$]?([\d.]+)/)||[])[1]||''
+    const left=(clean.match(/(?:剩余额度|balance)[:：]?\s*[＄$]?([\d.]+)/)||[])[1]||''
+    if(st===403&&quota){
+     const err=Error('额度不够：网关先按「输入 + 最大输出」预扣，余额不足就拒绝（不是模型坏了，也不是涨价）'+(need?`\n预扣需要 $${need}`:'')+(left?`，余额 $${left}`:'')+'\n办法：换便宜模型 /model deepseek-v4.1-flash-1214 --temp · 或把 WK_MAX_TOKENS 调小（默认 16384，输出单价贵的模型光预扣就要几毛）')
+     err.code='INSUFFICIENT_BALANCE';err.status=st;err.detail=clean;err.need=need;err.left=left
+     throw err
+    }
     const err=Error('模型服务 HTTP '+st+(clean?'：'+clean.slice(0,240):''))
     if(st===413||ctxMsg)err.code='CONTEXT_TOO_LONG'
     else if(st===429||st===529)err.code='OVERLOADED'
