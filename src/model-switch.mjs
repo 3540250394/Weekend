@@ -18,12 +18,19 @@ export function resolveModel(want,rows=[]){
  if(hit.length===1)return hit[0]
  return w
 }
-export function modelListText({current='',remote=false,rows=[],error=''}){
+export function modelListText({current='',remote=false,rows=[],error='',tags={},exec='',guide=false}){
  const head=`当前模型：${current||'（未连接）'}${remote?' · 远程 API':current?' · 本地 Ollama':''}`
- if(!rows.length)return [head,`拉不到候选清单${error?'：'+error:''}`,'直接写名字也能切：/model claude-opus-5-5'].join('\n')
+ const execLine=exec?`执行底座：${exec} · 子代理/车道/群聊/飞书复盘走它`: ''
+ const guideLine=guide?`分工：指导模式 · 主模型只定方向、给提示、审查产出，命令/构建/改文件交给底座`: ''
+ const lines=[head,...(execLine?[execLine]:[]),...(guideLine?[guideLine]:[])]
+ if(!rows.length)return [...lines,`拉不到候选清单${error?'：'+error:''}`,'直接写名字也能切：/model claude-opus-5-5'].join('\n')
  const shown=rows.slice(0,60)
- return [head,`候选 ${shown.length}/${rows.length} 个（/model 序号 或 /model 名字 直接切）`,
-  ...shown.map((m,i)=>`${String(i+1).padStart(2,' ')}. ${m===current?'●':'○'} ${m}`)].join('\n')
+ const mark=m=>[String(tags?.[m]||'').trim(),m===exec?'执行底座':''].filter(Boolean).join(' · ')
+ return [...lines,`候选 ${shown.length}/${rows.length} 个（/model 序号 或 /model 名字 直接切）`,
+  ...shown.map((m,i)=>{
+   const extra=mark(m)
+   return `${String(i+1).padStart(2,' ')}. ${m===current?'●':'○'} ${m}${extra?' · '+extra:''}`
+  })].join('\n')
 }
 // 模型.txt 的第 3 个“非空行”才是模型名（文件里可能有空行分组，实测有人就写成 URL / 空 / KEY / 空 / 模型名）。
 // 所以按非空行计数替换，空行原样留着；找不到第三行就不动，绝不把 key 当模型名覆盖掉。

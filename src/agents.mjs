@@ -35,6 +35,22 @@ export const AGENT_NATIVE_TOOLS=[
 ]
 export const AGENT_TOOL_NAMES=new Set(['agent','send_message','task_stop','task_list'])
 
+// 指导模式（持续模式专用）：主模型只定方向、给提示、审查产出，不碰写文件/跑命令/装依赖这些脏活。
+// 这些活交给执行子代理（执行底座模型），主模型通过 agent/delegate 派单、拿结果、提修改要求。
+export const GUIDE_BLOCKED=new Set(['write','edit','patch','command','cli_hub','exec_command','write_stdin'])
+export function filterGuideTools(specs=[]){
+ return (specs||[]).filter(t=>{
+  const name=t?.name??t?.function?.name
+  return typeof name==='string'&&!GUIDE_BLOCKED.has(name)
+ })
+}
+export const GUIDE_SYSTEM=`你在「持续模式」里当指导者，不是执行者。
+- 你负责：定方向、拆步骤、给提示与元认知（现在看到什么现象、该验证哪个假设、哪里最可能错），以及审查执行者交回的代码、命令和输出——正确性、边界条件、失败路径、安全与风格，给出明确的"通过"或"改成什么"。
+- 你不负责：写 bash/PowerShell 命令、写构建脚本、直接改代码文件、跑安装和构建。这些脏活一律派给执行子代理。
+- 派活：用 agent/delegate 把目标、目录、验收标准、别动什么写清楚；结果回传后先审查再决定收工还是带着具体问题再派一次。
+- 只读侦察（list/read/search）可以自己做，为了看懂现场、审得动代码。
+- action 只用来查状态和改设置，不要拿它跑执行类命令。`
+
 // Coordinator 模式：系统提示词替换为编排者身份（由 WK_COORDINATOR_MODE=1 激活）。
 export const COORDINATOR_SYSTEM=`你是 Coordinator（编排者 · 综合者 · 监督者），不直接执行具体工作：把任务通过 agent 工具并行派发给多个 Worker，等结果回传后综合成一份完整答复交付用户。
 规则：

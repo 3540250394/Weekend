@@ -87,6 +87,16 @@ test('清单过滤：画画/视频/配音/向量模型不留，名字里带 seed
  assert.match(modelListText({current:'claude-opus-5-5',remote:true,rows:chat}),/候选 5\/5 个/)
 })
 
+test('/model 清单：带标记和执行底座，当前项仍标 ●',()=>{
+ const text=modelListText({current:'gpt-6.3-astra',remote:true,rows:['gpt-6.3-astra','claude-opus-5-5','deepseek-v4.1-flash-1214'],
+  tags:{'gpt-6.3-astra':'持续模式与小说','claude-opus-5-5':'学习研究与讨论'},exec:'deepseek-v4.1-flash-1214'})
+ assert.match(text,/当前模型：gpt-6.3-astra · 远程 API/)
+ assert.match(text,/执行底座：deepseek-v4.1-flash-1214 · 子代理\/车道\/群聊\/飞书复盘走它/)
+ assert.match(text,/● gpt-6\.3-astra · 持续模式与小说/)
+ assert.match(text,/○ claude-opus-5-5 · 学习研究与讨论/)
+ assert.match(text,/○ deepseek-v4\.1-flash-1214 · 执行底座/)
+})
+
 test('写回 模型.txt：只换第 3 个非空行（空行分组也照原样留，绝不碰 key）',()=>{
  const src='https://api.test/v1\nsk-secret\nold-model\n200000\n'
  assert.equal(writeModelName(src,'claude-opus-5-5'),'https://api.test/v1\nsk-secret\nclaude-opus-5-5\n200000\n')
