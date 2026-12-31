@@ -77,16 +77,60 @@ test('设置与落盘：等级别名、list、reset、重启读取',()=>{
  assert.deepEqual(loadAccess(file('bad.json')),DEFAULT_ACCESS)
 })
 
-test('额外只读目录：相对与绝对路径可读，写越界仍被拒',async()=>{
+test('可访问范围三档：全范围可读写、指定目录可读写、仅 Weekend 档外面全拒',async()=>{
  const ws=file('ws'),extra=file('design')
  mkdirSync(ws,{recursive:true});mkdirSync(extra,{recursive:true})
  writeFileSync(join(extra,'前端.txt'),'千层面优先','utf8')
  writeFileSync(join(extra,'web-motion-showcase-prompts.md'),'动效提示词','utf8')
- const t=tools(ws,async()=>false,{permissions:{read:'allow',write:'allow'},extraRoots:[extra]})
- assert.match(await t({tool:'read',path:'前端.txt'}),/千层面优先/)
- assert.match(await t({tool:'read',path:join(extra,'web-motion-showcase-prompts.md')}),/动效提示词/)
- await assert.rejects(()=>t({tool:'write',path:join(extra,'新文件.txt'),text:'x'}),/越界或链接|路径不可用/)
- await assert.rejects(()=>tools(ws,async()=>false,{permissions:{read:'allow'}})({tool:'read',path:'前端.txt'}),/越界或链接|路径不可用/)
+ // 默认档 = 全范围：工作根外的绝对路径直接可读
+ const all=tools(ws,async()=>false,{permissions:{read:'allow',write:'allow'}})
+ assert.match(await all({tool:'read',path:join(extra,'前端.txt')}),/千层面优先/)
+ assert.match(await all({tool:'read',path:join(extra,'web-motion-showcase-prompts.md')}),/动效提示词/)
+ // 全范围也挡系统目录：档位放宽不等于哪里都能进
+ await assert.rejects(()=>all({tool:'read',path:'C:/Windows/win.ini'}),/越界或链接|路径不可用/)
+ await assert.rejects(()=>all({tool:'read',path:'C:/Program Files/x.txt'}),/越界或链接|路径不可用/)
+ // 指定目录档：相对名从外根解析，绝对路径也认，写也放行
+ const custom=tools(ws,async()=>false,{permissions:{read:'allow',write:'allow'},scope:'custom',extraRoots:[extra]})
+ assert.match(await custom({tool:'read',path:'前端.txt'}),/千层面优先/)
+ assert.match(await custom({tool:'read',path:join(extra,'前端.txt')}),/千层面优先/)
+ assert.match(await custom({tool:'write',path:join(extra,'新文件.txt'),text:'x'}),/已新建/)
+ // 没列进指定目录的外根一律拒绝
+ await assert.rejects(()=>custom({tool:'read',path:file('ws/../../windows-不是我的.txt')}),/越界或链接|路径不可用/)
+ // 仅 Weekend 档：外面全拒，列的指定目录也不认
+ const proj=tools(ws,async()=>false,{permissions:{read:'allow',write:'allow'},scope:'project',extraRoots:[extra]})
+ await assert.rejects(()=>proj({tool:'read',path:'前端.txt'}),/越界或链接|路径不可用/)
+ await assert.rejects(()=>proj({tool:'read',path:join(extra,'前端.txt')}),/越界或链接|路径不可用/)
+})
+
+test('WK_EXT_WRITE=0 时外部根退成只读，写仍锁在工作根内',async()=>{
+ const ws=file('ws2'),extra=file('design2')
+ mkdirSync(ws,{recursive:true});mkdirSync(extra,{recursive:true})
+ writeFileSync(join(extra,'只读.txt'),'看可以，改不行','utf8')
+ const prev=process.env.WK_EXT_WRITE
+ process.env.WK_EXT_WRITE='0'
+ try{
+  const t=tools(ws,async()=>false,{permissions:{read:'allow',write:'allow'},scope:'custom',extraRoots:[extra]})
+  assert.match(await t({tool:'read',path:join(extra,'只读.txt')}),/看可以/)
+  await assert.rejects(()=>t({tool:'write',path:join(extra,'不许写.txt'),text:'x'}),/越界或链接|路径不可用/)
+ }finally{
+  if(prev===undefined)delete process.env.WK_EXT_WRITE;else process.env.WK_EXT_WRITE=prev
+ }
+})
+
+test('可访问范围：命令直选、轮换、别名、渲染与恢复默认',()=>{
+ assert.equal(applyAccessArg(DEFAULT_ACCESS,'scope').cfg.scope,'custom')
+ assert.equal(applyAccessArg(DEFAULT_ACCESS,'scope project').cfg.scope,'project')
+ assert.match(applyAccessArg(DEFAULT_ACCESS,'scope project').message,/仅 Weekend 目录/)
+ assert.equal(applyAccessArg(DEFAULT_ACCESS,'scope 全范围').cfg.scope,'all')
+ assert.equal(applyAccessArg(DEFAULT_ACCESS,'scope 指定目录').cfg.scope,'custom')
+ assert.equal(applyAccessArg(DEFAULT_ACCESS,'scope 瞎写一个').changed,false)
+ const txt=renderAccess({...DEFAULT_ACCESS,scope:'project'})
+ assert.match(txt,/可访问范围：仅 Weekend 目录/)
+ assert.match(txt,/仅 Weekend 工作目录/)
+ assert.match(renderAccess({...DEFAULT_ACCESS,scope:'all'}),/可访问范围：全范围.*→ 整个磁盘/)
+ assert.equal(applyAccessArg({...DEFAULT_ACCESS,scope:'project'},'reset').cfg.scope,'all')
+ // 列了指定目录就把工程档放宽到指定目录档，别让人以为白加了
+ assert.equal(applyAccessArg({...DEFAULT_ACCESS,scope:'project'},'root C:/a').cfg.scope,'custom')
 })
 
 test.after(()=>rmSync(tmp,{recursive:true,force:true}))

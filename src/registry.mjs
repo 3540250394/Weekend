@@ -8,7 +8,7 @@ export const ACTIONS=[
  {id:'ask',cmds:['ask'],args:'[审批等级|问题]',label:'审批等级',group:'对话',help:'/ask 打开审批等级选择器（↑↓ 选、Enter 生效，默认自动化）；/ask auto|lax|full|strict 直接切换；/ask 问题 模型单轮问答（需 WK_MODEL）'},
  {id:'chahua',cmds:['chahua','steer'],args:'补充/纠正内容',label:'插话',group:'对话',help:'/chahua 内容（别名 /steer）模型干活中或等你选择时立即插队补充 · 忙时直接打字回车同效 · 面板输入框也可插话'},
  {id:'panel',cmds:['panel','fankui'],args:'[open|url]',label:'网页反馈面板',group:'对话',help:'/panel 打开交互菜单（打开面板/查看地址）· /panel open 直接在浏览器打开 · /panel url 看地址'},
- {id:'feishu',cmds:['feishu'],args:'[status|test|targets|push 路径|alert on|off|watch on|off|echo on|off|mirror on|off|reflect]',label:'飞书端侧助理',group:'对话',help:'/feishu 打开交互菜单（状态、测试、告警/盯梢/回显/镜像开关、复盘；数字键或↑↓选）· /feishu push 路径 直接把文件或图片原样推到手机 · 手机发「状态」「复盘」「回看」「盯住」「安静 30」「提醒 20分钟 后 xxx」· 长内容自动打包成 md 文件发，不在聊天里铺'},
+ {id:'feishu',cmds:['feishu'],args:'[status|test|targets]',label:'飞书手机对话',group:'对话',help:'飞书只做手机隔空对话：你发一句，加菲猫回原文纯文字（长文分段直发，不打包 md、不带附件、不报进度、不推复盘盯梢）。/feishu 查看连接状态或发测试消息'},
  {id:'who',cmds:['who'],args:'',label:'谁在忙',group:'任务',help:'/who 当前频道的运行成员与状态'},
  {id:'details',cmds:['details'],args:'',label:'展开或收起活动',group:'界面',help:'/details 展开或收起活动详情'},
  {id:'skin',cmds:['skin'],args:'[garfield|mondrian|paper]',label:'换皮肤',group:'界面',help:'/skin 看现在这套 · /skin garfield|mondrian|paper 立刻换配色，重启也记得'},
@@ -41,7 +41,7 @@ export const ACTIONS=[
  {id:'memory',cmds:['memory'],args:'[status|auto on|off|search 词|remember 域 原话|add|confirm|why|scope|revoke|archive|forget|history|rebuild]',label:'分域记忆',group:'设置',help:'/memory [status|auto on|off|search 词|remember 域 原话|…] 分域长期记忆；用户说「记住…」「以后不要…」「叫我…」时系统自动确认入库，模型补记隐含偏好用 action /memory remember 域 原话，禁止把猜测写成已确认事实'},
  {id:'abilities',cmds:['abilities'],args:'[discover|install|enable|authorize|revoke|upgrade|rollback]',label:'能力与授权',group:'设置',help:'/abilities [discover|install|enable|authorize|revoke|uninstall|upgrade|rollback|get] 统一能力清单与授权'},
  {id:'settings',cmds:['settings','context'],args:'[set|audit|clear]',label:'设置',group:'设置',help:'/settings 打开上下文交互菜单（开关、触发/目标水位、压缩要求点选改）· 也可 /settings set triggerPct 80 · /settings audit · /settings clear'},
- {id:'access',cmds:['access'],args:'[status|full|chat|readonly|off|allow <id>|deny <id>|remove <id>|block <cmd>|unblock <cmd>|root <目录>|unroot <目录>|list|reset]',label:'访问权限',group:'设置',help:'/access 打开交互菜单（数字键或↑↓选等级、增删白/黑名单、禁用命令、只读目录、恢复默认；默认完全控制）· 也可 /access full|allow <id>|root <目录> 直接改；权限设置仅本地终端可改'},
+ {id:'access',cmds:['access'],args:'[status|full|chat|readonly|off|scope all|custom|project|allow <id>|deny <id>|remove <id>|block <cmd>|unblock <cmd>|root <目录>|unroot <目录>|list|reset]',label:'访问权限',group:'设置',help:'/access 打开交互菜单（数字键或↑↓选等级、可访问范围、增删白/黑名单、禁用命令、指定目录、恢复默认；默认完全控制+全范围）· 也可 /access scope all|custom|project、/access root <目录> 直接改；权限设置仅本地终端可改'},
  {id:'config',cmds:['config','backup','restore'],args:'[get|set|connectors|shortcuts|migrate|backup|verify|restore|cache]',label:'配置与备份',group:'设置',help:'/config [get|set|connectors|shortcuts|migrate|backup|verify|restore|cache] 四分目录、TOML 配置与备份'},
  {id:'attach',cmds:['attach'],args:'路径',label:'暂存附件',group:'文件',help:'/attach 路径 暂存附件（/send 才发送）'},
  {id:'preview',cmds:['preview'],args:'编号',label:'预览附件',group:'文件',help:'/preview 编号 本地预览附件'},
@@ -60,7 +60,8 @@ export const ACTIONS=[
  {id:'doctor',cmds:['doctor'],args:'',label:'环境诊断',group:'设置',help:'/doctor 环境与依赖诊断'},
  {id:'cost',cmds:['cost','花费','账单'],args:'',label:'看钱花在哪',group:'设置',help:'/cost 把上一轮拆开：输入多少 token、约多少钱、折成每百万多少，以及「入场费」里系统提示词/工具清单/历史各占多少；账单比拆账多出来的部分会单独说明（通常是记忆注入、通道固定开销、工具往返结果）。嫌贵先看这里，再决定是 /bare 还是 /model 换底座'},
  {id:'model',cmds:['model'],args:'[list|序号|名字|--temp|tag|base|main|price|group]',label:'切换模型',group:'设置',help:'/model 列候选（带标记、标出主力与执行底座、带单价）· /model 3 或 /model claude-opus-5-5 切换，切完下一句生效、远程写回 模型.txt；只想这一次用就加 --temp，不动 模型.txt · /model main <序号|名字> 把模型设为主力（开机默认就是它，不用每次敲 /model），/model main off 取消 · /model price 看实际单价（已乘分组倍率），/model price refresh 从网关重拉单价与分组 · /model group <通道名> 设走哪条通道（如 Antigravity_Cheap，账单上那个 0.73x），同一模型换通道能差 8 倍 · /model tag <序号|名字> <标记> 给模型打标记（如 持续模式与小说），标记里写「主力」也会顺手设成主力，/model tag 看全部、尾部 off 清除 · /model base <序号|名字> 设执行底座（子代理/车道/群聊走它），/model base off 跟回主模型；标记、主力、分组与底座存在 WK_HOME/models.json'},
- {id:'bare',cmds:['bare','clean','无痕'],args:'',label:'无痕会话',group:'设置',help:'/bare 进无痕：人格档案、主提示词、工具照旧，只把「攒下的记忆」和「之前那一大坨上下文」留在门外——从这一句起算新的一张纸，记忆库不注入也不写入，每轮上限 24k，省钱但不换人设；再敲一次退出'},
+ {id:'bare',cmds:['bare','clean','无痕'],args:'[on|off]',label:'无痕会话',group:'设置',help:'/bare 进无痕：人格档案、主提示词、工具照旧，只把「攒下的记忆」和「之前那一大坨上下文」留在门外——从这一句起算新的一张纸，记忆库不注入也不写入，每轮上限 24k，省钱但不换人设；再敲一次退出'},
+ {id:'deep',cmds:['deep','长文','深聊','长文深聊'],args:'[on|off]',label:'长文深度交流',group:'设置',help:'/deep 进长文深聊：这一局只写不干活——工具只剩 read/search/list/web_fetch/read_result/view_image 六个只读的，一轮最多翻 4 次，省下的预算和上下文全给正文；正文不设字数闸，第一轮就要求写够，输出触顶自动从断句处续上，不用你喊继续；再敲一次退出。和 /bare 互不干扰（一个管带不带旧账，一个管这局写文章还是干活）'},
  {id:'promote',cmds:['promote','转正','收下','adopt'],args:'',label:'转正为正常会话',group:'设置',help:'/promote 在无痕里用：把刚聊的这一段原样转成正常会话——记忆注入、自动记记忆、每轮 64k 上限一起回来，说过的话不用再说一遍，敲完提示符就回到 私聊 > 。不在无痕里敲会告诉你不用转正（/keep 是群管理的老名字，别混）'},
  {id:'connect',cmds:['connect'],args:'能力ID',label:'连接能力',group:'能力',help:'/connect 能力ID 连接已启用能力'},
  {id:'disconnect',cmds:['disconnect'],args:'能力ID',label:'断开能力',group:'能力',help:'/disconnect 能力ID 断开连接'},
@@ -85,7 +86,7 @@ export const KEYBINDINGS=[
 const byCmd=new Map()
 for(const a of ACTIONS){for(const c of a.cmds)byCmd.set('/'+c,a)}
 // 用户在界面（/ 菜单、Tab 补全、/help）直接可见的动作：基础交互、Goal/Plan/Todo 与压缩；其余内部功能仍可由模型用 action 调。
-export const BASIC=['new','resume','branch','ask','access','goal','plan','swarm','chahua','panel','feishu','compact','cost','settings','model','bare','promote','quit']
+export const BASIC=['new','resume','branch','ask','access','goal','plan','swarm','chahua','panel','feishu','compact','cost','settings','model','bare','deep','promote','quit']
 export const PRIMARY=BASIC.map(id=>'/'+(ACTIONS.find(a=>a.id===id)?.cmds[0]||id))
 const BASIC_ACTIONS=BASIC.map(id=>ACTIONS.find(a=>a.id===id)).filter(Boolean)
 // 这些动作不能由模型自行触发：退出/新会话/切频道/启动自主任务/绕过权限审批/交互面板

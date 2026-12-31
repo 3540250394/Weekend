@@ -111,7 +111,7 @@ async function run(action){
  const v=revision,b=$(outline?'#outline':compose?'#compose':'#start'),label=b.textContent,selected=active;
  busy=b.disabled=true;
  try{
- if(!consent&&!window.storyAI&&location.protocol!=='file:'){consent=await ask('本页 AI 操作会把递归梗概、阿岚风格卡摘要、漫画、梗概、正文、前文摘录、全书计划、作者钉住内容、风味样句及本次输入发往你配置的模型服务。每次通常调用 5 次，返修最多 7 次，可能计费。',[],'本页启用 AI？');if(!consent)return}
+ if(!consent&&!window.storyAI&&location.protocol!=='file:'){consent=await ask('本页 AI 操作会把递归梗概、叶飞风格卡摘要、漫画、梗概、正文、前文摘录、全书计划、作者钉住内容、风味样句及本次输入发往你配置的模型服务。每次通常调用 5 次，返修最多 7 次，可能计费。',[],'本页启用 AI？');if(!consent)return}
  b.textContent='编排中…';const r=await request({action,chapter:story.get(),idea,selected,book,number:chapterNo});
  const stale=()=>v!==revision||reading||(action==='optimize'&&idea!==draft.value);
  if(stale())return note('内容已变，未套用旧结果');
@@ -287,7 +287,7 @@ async function sendPartner(){
  const b=$('#start'),base=JSON.stringify([book,chapterNo,doc.beats]),at=active;
  busy=b.disabled=true;
  try{
- if(partnerConsent!==book){if(!await ask('搭档会向已配置模型发送递归梗概、阿岚风格卡摘要、本书目录、当前章、树图、前文摘录、最近对话和检索到的正文。每条消息最多调用 3 次，可能计费。讨论不会自动改稿。',[],'本页为这本书启用搭档？'))return;partnerConsent=book}
+ if(partnerConsent!==book){if(!await ask('搭档会向已配置模型发送递归梗概、叶飞风格卡摘要、本书目录、当前章、树图、前文摘录、最近对话和检索到的正文。每条消息最多调用 3 次，可能计费。讨论不会自动改稿。',[],'本页为这本书启用搭档？'))return;partnerConsent=book}
  await historyPanel();b.textContent='思考中';
  const out=await disk('partner',{book,number:chapterNo,message,selected:at,beats:doc.beats,spine:doc.spine,tree:matchesTree()?doc.tree:null});
  pane.hidden=false;const row=showTurn(out.turn,out,base);msgs.scrollTop=row.offsetTop-msgs.offsetTop;
@@ -298,7 +298,7 @@ draft.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&(e.ctrl
 </script><dialog id="longread"><form method="dialog"><button>返回对话</button></form><div id="storytext"></div></dialog><dialog id="setup"><h3></h3><label>名称<input maxlength="40" id="setupTitle"></label><label id="setupLabel"></label><textarea id="setupIdea" rows="4"></textarea><small>只说确定的，不知道就留空。不会自动调用模型。</small><form method="dialog"><button value="no">取消</button><button class="dark" value="yes">确认</button></form></dialog>
 <dialog id="outlineEdit"><h3>随心构思 · 一衡九藏</h3><button id="toVoice">口述</button> <button id="toPage">收一页</button><div class="tools"><select id="scope"></select><input id="ordinal" type="number" min="1" max="99999" value="1"><select id="module"></select></div><details id="flowExtras"><summary>所属卷篇 · 版本对照</summary><div id="belongs"><label>本章所属（先在上方保存卷或篇章）<input id="parentNames" placeholder="卷1、篇章1"></label><button id="linkParent">确认关联</button></div><select id="versions"></select><button id="compareFlow">查看差异</button><button id="useOld">恢复所选版本</button><pre id="compareText" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details><small id="guideTip"></small><select id="instance"></select><div class="tools"><button id="tryModule">✦ AI 试填这一项</button><button id="revertFill" hidden>撤回试填</button></div><div id="fields"></div><p id="outlineMsg" role="status"></p><div class="tools"><button id="discard">关闭</button><button id="restore">回退一版</button><button class="dark end" id="saveModule">确认这处</button></div></dialog>
 <script>
-function wizard(entry,n){const d=$('#setup');d.querySelector('h3').textContent=entry?`新章 · ${entry.title}`:'新书 · 先放一个念头';$('#setupTitle').value=entry?`第 ${n} 章`:'';$('#setupTitle').placeholder='起个暂用书名';$('#setupLabel').textContent=entry?'这一章最想让什么事情发生？':'哪句话、哪个画面让你舍不得丢？';$('#setupIdea').placeholder=entry?'例如：女鬼第一次送外卖，发现地址是茅山。':'例如：阿岚体谅追杀他的女鬼，反而害她又吃了亏。';$('#setupIdea').value='';d.returnValue='no';d.querySelector('.dark').textContent=entry?'确认开章':'确认开书，接着定首章';d.showModal();return new Promise(ok=>d.onclose=()=>{const title=$('#setupTitle').value.trim();ok(d.returnValue==='yes'?{title:title||(entry?`第 ${n} 章`:'未命名书'),idea:$('#setupIdea').value.trim()}:null)})}
+function wizard(entry,n){const d=$('#setup');d.querySelector('h3').textContent=entry?`新章 · ${entry.title}`:'新书 · 先放一个念头';$('#setupTitle').value=entry?`第 ${n} 章`:'';$('#setupTitle').placeholder='起个暂用书名';$('#setupLabel').textContent=entry?'这一章最想让什么事情发生？':'哪句话、哪个画面让你舍不得丢？';$('#setupIdea').placeholder=entry?'例如：女鬼第一次送外卖，发现地址是茅山。':'例如：叶飞体谅追杀他的女鬼，反而害她又吃了亏。';$('#setupIdea').value='';d.returnValue='no';d.querySelector('.dark').textContent=entry?'确认开章':'确认开书，接着定首章';d.showModal();return new Promise(ok=>d.onclose=()=>{const title=$('#setupTitle').value.trim();ok(d.returnValue==='yes'?{title:title||(entry?`第 ${n} 章`:'未命名书'),idea:$('#setupIdea').value.trim()}:null)})}
 const dialogFlow=$('#outlineEdit'),scopeEl=$('#scope'),ord=$('#ordinal'),moduleEl=$('#module'),inst=$('#instance'),fields=$('#fields'),msg=$('#outlineMsg');
 let formDef,stateFlow,flowScope,flowRequest=0;
 function params(){return {book,number:chapterNo,scope:flowScope}}
@@ -336,7 +336,7 @@ async function submitFlow(restore){if(!stateFlow)return;const module=Number(modu
 function fillFields(values){for(const x of fields.querySelectorAll('[data-field]'))x.value=values[x.dataset.field]||''}
 $('#tryModule').onclick=async()=>{
  if(!stateFlow||busy)return;
- if(!confirm('仅试填当前模块。提交当前输入、本范围口述原话与旁支、本章素材、上层梗概、前文摘录和阿岚风格摘要，调用一次模型，可能计费。未确认不会保存。'))return;
+ if(!confirm('仅试填当前模块。提交当前输入、本范围口述原话与旁支、本章素材、上层梗概、前文摘录和叶飞风格摘要，调用一次模型，可能计费。未确认不会保存。'))return;
  const version=stateFlow.version,values=Object.fromEntries([...fields.querySelectorAll('[data-field]')].map(x=>[x.dataset.field,x.value]));
  const id=++flowRequest;busy=true;dialogFlow.inert=true;msg.textContent='正在构思这一处…';
  try{const result=await disk('suggest',{...params(),module:Number(moduleEl.value),version,row:Number(inst.value||0),idea:seed.value,values});if(!dialogFlow.open||id!==flowRequest)return;

@@ -252,7 +252,7 @@ test('E2E 工具沙箱 / 全文件工具链路、path="." 与 "./" 兼容、安�
   writeFileSync(join(ws,'hard-source.txt'),'hard source content\n')
   try{linkSync(join(ws,'hard-source.txt'),join(ws,'hardlink.txt'))}catch{}
 
-  const exec=tools(ws,async()=>true,{permissions:{write:'allow',command:'allow'}})
+  const exec=tools(ws,async()=>true,{permissions:{write:'allow',command:'allow'},scope:'project'})
   // 不传 signal 也必须正常工作
   const listAll=await exec({tool:'list',path:'.'})
   assert.ok(listAll.includes('sub/')&&listAll.includes('a.txt'))

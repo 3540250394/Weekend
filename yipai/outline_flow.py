@@ -8,7 +8,7 @@ MOD=FORM['模块']
 
 def voice():
     out={}
-    for name in ['机制风格卡','机制风格卡-讲理送人型']:
+    for name in ['叶飞机制风格卡','叶飞机制风格卡-讲理送人型']:
         path=lib.ROOT/'文风库'/(name+'.json')
         if not path.exists():continue
         d=json.loads(lib.read(path))

@@ -32,7 +32,12 @@ export const TOOL_SPECS=[
  {name:'ask_user',args:['questions?','question?','options?','header?','multiSelect?']},
  ...CODEX_TOOL_SPECS,
 ]
-export function canonicalToolName(name){return ['AskUserQuestion','ask_user_question','ask-user-question'].includes(name)?'ask_user':name}
+const TOOL_NAME_BY_LOWER=new Map(TOOL_SPECS.map(t=>[t.name.toLowerCase(),t.name]))
+export function canonicalToolName(name){
+ if(typeof name!=='string')return name
+ if(['AskUserQuestion','ask_user_question','ask-user-question'].includes(name))return 'ask_user'
+ return TOOL_NAME_BY_LOWER.get(name.toLowerCase())||name
+}
 const ROOM_ACTIONS=new Set(['list','open','create','private'])
 const MEMBER_ACTIONS=new Set(['list','create','assign'])
 const sha=s=>createHash('sha256').update(s).digest('hex').slice(0,16)
@@ -87,75 +92,132 @@ export function tools(root,approve=async()=>{},opts={}){
  const readCache=new Map() // realpath -> {mtimeMs,size,text}，外部修改按 mtime/size 自动失效
  const realCache=new Map() // cleanPath -> {real,ino}：已验证非符号链接的真实路径，命中后省掉 realpath 系统调用
  const allowed=(k)=>{const p=(dynPerms?resolvePermissions(dynPerms)[k]:perms[k]);if(p==='allow')return true;if(p==='deny')throw Error('权限拒绝：'+k);return 'ask'}
- // 额外只读根（来自访问权限配置）：只放行读/列/搜，写操作永远锁在工作根内。
- const extraRoots=(Array.isArray(opts.extraRoots)?opts.extraRoots:typeof opts.extraRoots==='function'?opts.extraRoots():[]).map(x=>{try{return fs.realpathSync(x)}catch{return null}}).filter(Boolean)
- const insideExtra=p=>extraRoots.some(base=>{const r=path.relative(base,p);return r!==''&&!r.startsWith('..')&&!path.isAbsolute(r)})
- function locateExtra(name){
+ // 可访问范围（来自访问权限配置）：all=整个磁盘，custom=工作根+指定目录，project=只有工作根。
+ // 硬禁区（系统目录、回收站、凭据、密钥、隐藏项）哪一档都拒绝，这层不跟着档位走。
+ const scopeNow=()=>{const s=(typeof opts.scope==='function'?opts.scope():opts.scope)||'all';return ['all','custom','project'].includes(s)?s:'all'}
+ const denyPath=p=>{
+  const s=String(p||'').replace(/\\/g,'/')
+  return /^[a-z]:\/(?:windows|program files|program files \(x86\)|programdata|\$recycle\.bin|system volume information|recovery|perflogs)(?:\/|$)/i.test(s)
+   ||/^\/(?:proc|sys|dev|boot)(?:\/|$)/.test(s)
+ }
+ const diskRoots=(()=>{
+  const out=[]
+  try{
+   if(process.platform==='win32'){
+    for(let c=67;c<=90;c++){const d=String.fromCharCode(c)+':\\';try{if(fs.existsSync(d))out.push(fs.realpathSync(d))}catch{}}
+   }else out.push(fs.realpathSync('/'))
+  }catch{}
+  return out
+ })()
+ // 外部根默认可写：全范围就是"能干活"，只读那一档留给 WK_EXT_WRITE=0
+ const extWritable=process.env.WK_EXT_WRITE!=='0'
+ const rawExtraNow=()=>{const v=typeof opts.extraRoots==='function'?opts.extraRoots():opts.extraRoots;return Array.isArray(v)?v:[]}
+ const extraNow=()=>{const s=scopeNow(),raw=rawExtraNow();return (s==='all'?diskRoots:s==='project'?[]:raw).map(x=>{try{const r=fs.realpathSync(x);return denyPath(r)?null:r}catch{return null}}).filter(Boolean)}
+ const insideExtra=p=>extraNow().some(base=>{const r=path.relative(base,p);return !r.startsWith('..')&&!path.isAbsolute(r)})
+ const insideDisk=p=>diskRoots.some(base=>{const r=path.relative(base,p);return !r.startsWith('..')&&!path.isAbsolute(r)})
+ const isAbsName=n=>/^(?:[a-zA-Z]:[\\/]|[\\/]{2}|[\\/])/.test(String(n||''))
+ function locateExtra(name,{create=false}={}){
+  const extraRoots=extraNow()
   if(!extraRoots.length)return null
   const raw=String(name||'').replace(/\\/g,'/')
   if(!raw||raw.includes('\0'))return null
+  if(denyPath(raw))return null
   const isAbs=/^(?:[a-zA-Z]:[\\/]|[\\/]{2}|[\\/])/.test(raw)
   const segs=raw.split('/').filter(x=>x&&x!=='.')
   if(segs.some(x=>x.startsWith('.')))return null
+  const finish=f=>{
+   if(denyPath(f)||!insideExtra(f))return null
+   let real;try{real=fs.realpathSync(f)}catch{return {file:f,real:f,exists:false}}
+   if(denyPath(real)||!insideExtra(real))return null
+   return {file:f,real,exists:true}
+  }
   if(isAbs||segs.includes('..')){
    const f=path.resolve(root,raw)
-   if(!insideExtra(f))return null
-   let real;try{real=fs.realpathSync(f)}catch{return {file:f,real:f,exists:false}}
-   return insideExtra(real)?{file:f,real,exists:true}:null
+   if(create||insideExtra(f))return finish(f)
+   return null
   }
   let missing=null
   for(const base of extraRoots){
    const f=path.resolve(base,...segs)
-   if(!insideExtra(f))continue
+   if(denyPath(f)||!insideExtra(f))continue
    let real;try{real=fs.realpathSync(f)}catch{missing??={file:f,real:f,exists:false};continue}
-   if(insideExtra(real))return {file:f,real,exists:true}
+   if(denyPath(real)||!insideExtra(real))continue
+   return {file:f,real,exists:true}
   }
-  return missing
+  return create?null:missing
  }
- // 允许工作目录内的绝对路径；先折算成相对路径，后续越界/隐藏/密钥等规则完全一致
+ // 绝对路径：all 档直接认全盘绝对路径；custom/project 档仍折算成相对路径再走白名单规则
  function relativize(name){
   if(typeof name!=='string'||!name)throw Error('路径不可用')
-  if(!/^(?:[a-zA-Z]:[\\/]|[\\/]{2}|[\\/])/.test(name))return name
-  const rel=path.relative(root,path.resolve(name))
-  if(rel.startsWith('..')||path.isAbsolute(rel))throw Error('越界或链接')
-  return rel
+  if(!isAbsName(name))return name
+  const abs=path.resolve(name)
+  if(denyPath(abs))throw Error('越界或链接')
+  const rel=path.relative(root,abs)
+  if(!rel.startsWith('..')&&!path.isAbsolute(rel))return rel
+  if(scopeNow()==='all'&&insideDisk(abs))return abs.replace(/\\/g,'/')
+  throw Error('越界或链接')
  }
  // 归一化 '.' 与 './'：'.' 代表工作区根目录，'./sub' 等价 'sub'；其余隐藏项/越界/敏感目录一律拒绝
  function cleanSegs(name){
   const rel=relativize(name)
-  const segs=rel.replace(/\\/g,'/').split('/').filter(x=>x&&x!=='.')
+  const external=isAbsName(rel)
+  const body=external?rel.replace(/^[a-zA-Z]:\//,''):rel
+  const segs=body.split('/').filter(x=>x&&x!=='.')
   for(const x of segs){
-   if(x.startsWith('.')||x==='..'||/[:\x00-\x1f]|[ .]$/.test(x)||/^(data|node_modules|credentials|secrets?)(\.|$)/i.test(x)||/^(?:[a-zA-Z]:|\/\/|\\\\)/.test(x))throw Error('路径不可用')
+   if(x.startsWith('.')||x==='..'||/[:\x00-\x1f]|[ .]$/.test(x)||/^(data|node_modules|credentials|secrets?)(\.|$)/i.test(x)||(!external&&/^(?:[a-zA-Z]:|\/\/|\\\\)/.test(x)))throw Error('路径不可用')
   }
-  return {segs,clean:segs.join('/')}
+  return {segs,clean:external?rel:segs.join('/'),abs:external?path.resolve(rel):null}
+ }
+ // 缓存键：工作根外用绝对路径原样当键，别让越界判断在这里插一脚
+ const cleanKey=n=>{try{return cleanSegs(n).clean}catch{return String(n||'')}}
+ // 模型漏写目录只给文件名时，只在用户显式加过的目录里按名找一次，不盲扫整盘
+ function findBare(name){
+  if(scopeNow()==='project'||typeof name!=='string'||!name||/[\\/]/.test(name)||name.startsWith('.'))return null
+  for(const base of rawExtraNow()){
+   try{
+    const f=path.resolve(base,name)
+    if(denyPath(f)||!insideDisk(f))continue
+    const real=fs.realpathSync(f)
+    if(denyPath(real)||!insideDisk(real))continue
+    return {file:f,real,exists:true}
+   }catch{}
+  }
+  return null
  }
  function locate(name,opts={}){
   try{return locateInner(name,opts)}catch(e){
-   if(opts.create||!['路径不可用','越界或链接'].includes(e.message))throw e
-   const ex=locateExtra(name);if(ex)return ex
+   if(!['路径不可用','越界或链接'].includes(e.message))throw e
+   if(opts.create&&!extWritable)throw e
+   const bare=findBare(name);if(bare)return bare
+   const ex=locateExtra(name,opts);if(ex)return ex
    throw e
   }
  }
  function locateInner(name,{create=false}={}){
-  const {segs}=cleanSegs(name)
-  const f=path.resolve(root,...segs),rel=path.relative(root,f)
-  if(rel.startsWith('..')||path.isAbsolute(rel))throw Error('越界或链接')
+  const {segs,abs}=cleanSegs(name)
+  const f=abs||path.resolve(root,...segs)
+  if(denyPath(f)||!insideDisk(f))throw Error('越界或链接')
+  if(!abs){const rel=path.relative(root,f);if(rel.startsWith('..')||path.isAbsolute(rel))throw Error('越界或链接')}
   let real
-  try{real=fs.realpathSync(f)}catch(e){if(!create||e.code!=='ENOENT')throw Error('越界或链接');const dir=fs.realpathSync(path.dirname(f));const r2=path.relative(root,dir);if(r2.startsWith('..')||path.isAbsolute(r2))throw Error('越界或链接');return {file:f,real:f,exists:false}}
+  try{real=fs.realpathSync(f)}catch(e){if(!create||e.code!=='ENOENT')throw Error('路径不可用');const dir=fs.realpathSync(path.dirname(f));if(denyPath(dir)||!insideDisk(dir))throw Error('越界或链接');if(!abs){const r2=path.relative(root,dir);if(r2.startsWith('..')||path.isAbsolute(r2))throw Error('越界或链接')}return {file:f,real:f,exists:false}}
+  if(denyPath(real)||!insideDisk(real))throw Error('越界或链接')
   if(real!==f){if(!create||fs.existsSync(real))throw Error('越界或链接');return {file:f,real:f,exists:false}}
   return {file:f,real,exists:true}
  }
  async function locateAsync(name,opts={}){
   try{return await locateAsyncInner(name,opts)}catch(e){
-   if(opts.create||!['路径不可用','越界或链接'].includes(e.message))throw e
-   const ex=locateExtra(name);if(ex)return ex
+   if(!['路径不可用','越界或链接'].includes(e.message))throw e
+   if(opts.create&&!extWritable)throw e
+   const bare=findBare(name);if(bare)return bare
+   const ex=locateExtra(name,opts);if(ex)return ex
    throw e
   }
  }
  async function locateAsyncInner(name,{create=false,st=null}={}){
-  const {segs,clean}=cleanSegs(name)
-  const f=path.resolve(root,...segs),rel=path.relative(root,f)
-  if(rel.startsWith('..')||path.isAbsolute(rel))throw Error('越界或链接')
+  const {segs,clean,abs}=cleanSegs(name)
+  const f=abs||path.resolve(root,...segs)
+  if(denyPath(f)||!insideDisk(f))throw Error('越界或链接')
+  if(!abs){const rel=path.relative(root,f);if(rel.startsWith('..')||path.isAbsolute(rel))throw Error('越界或链接')}
   const cached=clean?realCache.get(clean):null
   if(cached){
    try{
@@ -166,15 +228,17 @@ export function tools(root,approve=async()=>{},opts={}){
   }
   try{
    const real=await fsp.realpath(f)
+   if(denyPath(real)||!insideDisk(real))throw Error('越界或链接')
    if(real!==f){if(!create)throw Error('越界或链接');try{await fsp.access(real);throw Error('越界或链接')}catch(e){if(e.message==='越界或链接')throw e}return {file:f,real:f,exists:false}}
    if(clean){st=st||await fsp.stat(real);realCache.set(clean,{real,ino:st.ino});if(realCache.size>500)realCache.delete(realCache.keys().next().value)}
    st=st||await fsp.stat(real)
    return {file:f,real,exists:true,st}
   }catch(e){
    if(e.message==='越界或链接')throw e
-   if(!create||e.code!=='ENOENT')throw Error('越界或链接')
-   const dir=await fsp.realpath(path.dirname(f)),r2=path.relative(root,dir)
-   if(r2.startsWith('..')||path.isAbsolute(r2))throw Error('越界或链接')
+   if(!create||e.code!=='ENOENT')throw Error('路径不可用')
+   const dir=await fsp.realpath(path.dirname(f))
+   if(denyPath(dir)||!insideDisk(dir))throw Error('越界或链接')
+   if(!abs){const r2=path.relative(root,dir);if(r2.startsWith('..')||path.isAbsolute(r2))throw Error('越界或链接')}
    return {file:f,real:f,exists:false}
   }
  }
@@ -285,6 +349,7 @@ export function tools(root,approve=async()=>{},opts={}){
   if(q.tool==='read'){
    await checkPerm('read','读取 '+q.path,signal);await tick(signal)
    const loc=await locateAsync(q.path)
+   if(!loc.exists)throw Error('文件不存在：'+q.path)
    const text=(await readTextFile(loc.real,false,loc.st)).text
    if(q.offset!==undefined||q.limit!==undefined){const off=q.offset??0,lim=q.limit??12000;return JSON.stringify({path:q.path,total:text.length,offset:off,result:text.slice(off,off+lim),nextOffset:off+lim<text.length?off+lim:null})}
    return text
@@ -302,13 +367,13 @@ export function tools(root,approve=async()=>{},opts={}){
    return text.split(/\r?\n/).flatMap((l,i)=>l.includes(q.query)?[`${i+1}: ${l}`]:[]).join('\n')||'无匹配'
   }
   if(q.tool==='write'){
-   const wpath=relativize(q.path)
+   const wpath=(()=>{try{return relativize(q.path)}catch{return String(q.path||'')}})()
    if(wpath.split(/[\\/]/).some(x=>/^(data|node_modules|credentials|secrets?)(\.|$)/i.test(x)))throw Error('路径不可用')
    const loc=locate(wpath,{create:true})
    if(loc.exists)throw Error('文件已存在，请用 edit/patch 精确修改')
    if(Buffer.byteLength(q.text)>MAX_READ)throw Error('文件超过64 KiB')
    await checkPerm('write',`新建 ${q.path}\n+ ${q.text.slice(0,300)}`,signal);await tick(signal)
-   readCache.delete(loc.real);realCache.delete(cleanSegs(wpath).clean)
+   readCache.delete(loc.real);realCache.delete(cleanKey(q.path))
    try{await fsp.writeFile(loc.file,q.text,{flag:'wx'})}catch(e){if(e.code==='EEXIST')throw Error('目标已存在，未写入');throw e}
    return `已新建 ${q.path}（${Buffer.byteLength(q.text)} 字节）`
   }
@@ -328,7 +393,7 @@ export function tools(root,approve=async()=>{},opts={}){
    const f=before.f,backup=f+'.wk-'+Date.now()+'.bak'
    await fsp.copyFile(f,backup,fs.constants.COPYFILE_EXCL)
    await fsp.writeFile(f,result)
-   readCache.delete(f);realCache.delete(cleanSegs(q.path).clean)
+   readCache.delete(f);realCache.delete(cleanKey(q.path))
    return `已修改，备份 ${path.basename(backup)}（版本 ${sha(result)}）`
   }
   if(q.tool==='room'||q.tool==='member'||q.tool==='delegate'||q.tool==='agent'||q.tool==='action'||q.tool==='send_message'||q.tool==='task_stop'||q.tool==='task_list'){

@@ -150,7 +150,7 @@ export function createFeishuBot({configFile=DEFAULT_CONFIG_FILE,targetsFile=DEFA
  let Lark=null,client=null,wsClient=null
  let online=false,current=null
  const seen=new Set(),feed=[],sendTimes=[],logs=[]
- const state={config:cfg,started:false,reason:'',lastError:''}
+ const state={config:cfg,started:false,reason:'',lastError:'',fileBlocked:false}
  // 日志只进内存，绝不打到终端界面（TTY 会被裸 console 输出覆盖）；只有状态变化走 onStatus 一行短提示。
  function note(...a){
   const line=a.map(x=>typeof x==='string'?x:String(x)).join(' ')
@@ -260,11 +260,12 @@ export function createFeishuBot({configFile=DEFAULT_CONFIG_FILE,targetsFile=DEFA
   const ext=extname(fileName).toLowerCase()
   const isImage=['.png','.jpg','.jpeg','.webp','.gif'].includes(ext)&&st.size<9*1024*1024
   try{
-   if(caption)await sendText(pick.target,pick.group,caption)
+   // 说明文字等「文件真传上去了」再发：先甩一句「点开文件看」结果文件没到，比不发更糟。
    if(isImage){
     const up=await client.im.v1.image.create({data:{image_type:'message',image:createReadStream(filePath)}})
     const key=up?.image_key||up?.data?.image_key
     if(!key){note('[Feishu] 传图失败：没拿到 image_key');return false}
+    if(caption)await sendText(pick.target,pick.group,caption)
     const res=await client.im.v1.message.create({params:{receive_id_type:pick.group?'chat_id':'open_id'},
      data:{receive_id:pick.target,msg_type:'image',content:JSON.stringify({image_key:key})}})
     if(res&&res.code!==undefined&&res.code!==0){note('[Feishu] 传图失败：'+res.code+' - '+res.msg);return false}
@@ -274,12 +275,16 @@ export function createFeishuBot({configFile=DEFAULT_CONFIG_FILE,targetsFile=DEFA
    const up=await client.im.v1.file.create({data:{file_type:'stream',file_name:fileName,file:createReadStream(filePath)}})
    const key=up?.file_key||up?.data?.file_key
    if(!key){note('[Feishu] 传文件失败：没拿到 file_key');return false}
+   if(caption)await sendText(pick.target,pick.group,caption)
    const res=await client.im.v1.message.create({params:{receive_id_type:pick.group?'chat_id':'open_id'},
     data:{receive_id:pick.target,msg_type:'file',content:JSON.stringify({file_key:key})}})
    if(res&&res.code!==undefined&&res.code!==0){note('[Feishu] 传文件失败：'+res.code+' - '+res.msg);return false}
    rememberFeed('out','[文件] '+fileName,pick.group?'群':'私聊')
    return true
   }catch(e){
+   // 99991672 就是应用没开 im:resource 权限：这不是网络抖动，重试没用，直接把原因钉在日志里。
+   const body=e?.response?.data||e?.raw?.response?.data
+   if(body?.code===99991672){state.fileBlocked=true;note('[Feishu] 传文件被拒：应用缺 im:resource 权限，去开发者后台开通后重新发布版本')}
    note('[Feishu] 传文件异常：'+e.message)
    return false
   }
@@ -297,6 +302,7 @@ export function createFeishuBot({configFile=DEFAULT_CONFIG_FILE,targetsFile=DEFA
    state:conn?.state||(online?'connected':'idle'),appId:mask(state.config.app_id),
    openId:state.config.open_id?mask(state.config.open_id):'',
    alert:state.config.alert,sdk:!!Lark,reason:state.reason,lastError:state.lastError,
+   fileBlocked:!!state.fileBlocked, // 应用没开 im:resource：文件/图片发不出去，长文只能走正文
    chats:Object.keys(d.chats).length,users:Object.keys(d.users).length,
    current:current?.target?mask(current.target):'',feed:feed.slice(-8)
   }

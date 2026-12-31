@@ -40,7 +40,7 @@ def catalog(book:str|None=None)->dict[str,object]:
     return dict(profile=p,chapters=lib.chapters(book),takes=takes)
 
 @app.tool()
-def brief(book:str,number:int,query:str='',skill:Literal['style','voice','write','review','feel','sight','length']='style')->dict[str,object]:
+def brief(book:str,number:int,query:str='',skill:Literal['叶飞','voice','write','review','feel','sight','length']='叶飞')->dict[str,object]:
     """查看风味、全书计划、作者钉住和前文。忽略旧输出协议，只借创作手法。"""
     check(book)
     template=profiles.load(book)
@@ -499,5 +499,35 @@ def jianying_guide(reference: str = '') -> str:
     if reference not in allowed:
         raise ValueError('未知剪映参考文档')
     return allowed[reference].read_text(encoding='utf8')
+
+@app.tool()
+def audit_voice(book:str,number:int|None=None,start:int=0,stop:int|None=None,limit:int=20)->dict[str,object]:
+    """视角审计：主视角是谁、哪一拍偷换人称。对白里的人称不算，引号跨拍也认。只读，不改稿。"""
+    import audit
+    return audit.voice(book,number,start,stop,limit)
+
+@app.tool()
+def audit_ai(book:str,number:int|None=None,limit:int=6)->dict[str,object]:
+    """AI 味体检：句长均匀度、套话密度、段长节奏算 0-100 分，越高越像机器。只读。"""
+    import audit
+    return audit.ai(book,number,limit)
+
+@app.tool()
+def audit_leak(book:str,number:int|None=None,window:int=2,limit:int=20)->dict[str,object]:
+    """穿帮：账本03写了谁不知道什么，正文里他却提了这件事，就揪出来。账本是空的就直说空，不瞎报。"""
+    import audit
+    return audit.leak(book,number,window,limit)
+
+@app.tool()
+def audit_foreshadow(book:str,due_after:int=20,limit:int=20)->dict[str,object]:
+    """伏笔到期：账本05里埋了以后没动静的线索按沉寂章数排队，过了阈值喊该收了。只读。"""
+    import audit
+    return audit.foreshadow(book,due_after,limit)
+
+@app.tool()
+def asof(book:str,number:int)->dict[str,object]:
+    """按章回看：只给截至第 number 章已经成立的账，后面的设定藏起来，别拿未来当现在的前提。"""
+    import audit
+    return audit.asof(book,number)
 
 if __name__=='__main__':app.run(transport='stdio')

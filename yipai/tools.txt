@@ -1,1 +1,3 @@
 工具合同。outline只返回outline字符串数组与question。其余任务返回ops和question。正常question空字符串；必须先问时数组为空。工具在副本上按顺序执行，索引从0起，以上一操作完成后的数组为准。insert在index前插入，末尾用当前长度；replace替换index；delete删除index；move取出index后插入to前。非move的to填0；move和delete的text填空串。禁止修改素材和骨架。compose仅按索引递增逐拍replace，level填red，由作者整体确认。optimize不整章重写。绿只用于插入……或仅改空白，黄用于局部插入，其他至少红。node.basis写连接的具体依据，不是解释笑点；无代价cost留空。
+
+审计：audit_voice / audit_ai / audit_leak / audit_foreshadow / asof 五个只读，只回候选与证据，不改稿、不写账。stray 是主视角里冒出来的错人称，先看原文再决定改哪一句，别照着列表批量改。hits 是账本说他不该知道、正文他却提了，先核账本是不是记错了，核完再决定改边界还是改正文。due 是埋了太久没动静，要么这一章呼应一句，要么把回收条件往后挪，别硬塞解释。账本没填会直说空，不许自己编记录充数。asof 只给截至某章的账，写那一章时不许拿后面才成立的设定当前提。契约在 audit.contract.mjs，验收入口 audit-gate.mjs，拿不到运行时证据一律算没做。

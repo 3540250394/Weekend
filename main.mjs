@@ -24,6 +24,7 @@ import {loadModelConfig,saveModelConfig,setTag,tagOf,setExec,execModel,setMain,m
 import {priceOf,costOf,usageLine,formatCost,setPrices,dynamicPrices,fetchPricing,setGroups,groups,setActiveGroup,activeGroup,groupRatio,rawPriceOfModel,setModelGroups,groupApplies,modelGroups} from './src/model-cost.mjs'
 import {helpText,completerFor,lookup,canonical,AI_BLOCKED} from './src/registry.mjs'
 import {identityFor,BARE_SOFT_CAP,promptFor as barePrompt,leaveBare} from './src/bare.mjs'
+import {filterDeepTools,DEEP_MAX_ROUNDS,DEEP_MIN_CHARS,DEEP_SYSTEM,DEEP_EXPANSION_NUDGE,DEEP_ALIASES,renderDeep,parseModeArg} from './src/deep.mjs'
 import {buildContext,parseCompressRule,filterRevoked,createResultStore} from './src/context.mjs'
 import {parseCompactInstruction,compactMessages,conversationTokens} from './compact.mjs'
 import {cliHub,formatHubResult,CLI_HUB_ACTIONS} from './src/cli-hub.mjs'
@@ -38,14 +39,14 @@ const scopeKey=r=>JSON.stringify([root,r])
 import {Hub,mailbox} from './hub.mjs'
 import {Terminal} from './terminal.mjs'
 import {createFeishuBot} from './src/feishu-bot.mjs'
-import {createFeishuAssistant} from './src/feishu-assistant.mjs'
+import {addFeishuTarget,sendFeishuText} from './src/feishu-dialogue.mjs'
 import {mkdirSync,realpathSync,statSync,readdirSync,cpSync,existsSync,statfsSync,readFileSync,writeFileSync} from 'node:fs'
 import {createSessions,chatHistoryFromPosts} from './src/sessions.mjs'
 import {open} from 'node:fs/promises'
 import path from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {APPROVAL_MODES,normaliseApprovalMode,approvalPerms} from './src/approval.mjs'
-import {ACCESS_LEVELS,loadAccess,saveAccess,checkAccess,renderAccess,applyAccessArg} from './src/access.mjs'
+import {ACCESS_LEVELS,ACCESS_SCOPES,loadAccess,saveAccess,checkAccess,renderAccess,applyAccessArg} from './src/access.mjs'
 import {menuFor,ACCESS_FIELDS,CONTEXT_FIELDS} from './src/settings-menu.mjs'
 const root=realpathSync('.'),dir=process.env.WK_HOME||new URL('./data/',import.meta.url)
 const homeDir=typeof dir==='string'?dir:fileURLToPath(dir)
@@ -161,7 +162,7 @@ const agents=createAgentRuntime({root,home:homeDir,
   try{
    const meta=await runAgent({root:cwd,prompt,generate:execGenerate(),signal,history:history||[],
     identity:isFork?`${FORK_BOILERPLATE}`:`你是子代理 ${task.name}（任务 ${task.id}）。直接完成交付，不反问。`,
-    toolList:filterWorkerTools(TOOL_SPECS,{isFork}),maxRounds:+(process.env.WK_MAX_ROUNDS||16)||16,returnMeta:true,extraRoots:()=>accessCfg.extraRoots,
+    toolList:filterWorkerTools(TOOL_SPECS,{isFork}),maxRounds:+(process.env.WK_MAX_ROUNDS||16)||16,returnMeta:true,extraRoots:()=>accessCfg.extraRoots,scope:()=>accessCfg.scope,
     emit:(actor,body)=>{if(actor==='工具'&&body?.phase==='start'){const d=describeToolCall(body.name,body.args);const n=subNodes.get(task.id);if(n){n.action=d.action;syncTaskTree()}}}})
    const cur=subNodes.get(task.id);if(cur){cur.state='done';cur.action='完成';syncTaskTree()}
    return {text:meta.text,usage:{total_tokens:meta.tokens||0}}
@@ -188,18 +189,12 @@ const term=new Terminal({input:process.stdin,output:process.stdout,prompt:'私�
 const feedbackHub=new FeedbackHub({timeoutMs:+(process.env.WK_ASK_TIMEOUT_MS||600000)||600000})
 let room='私聊',job,closed=false
 let capture=null // action 工具调用内部功能时收集 show 输出，作为工具结果回给模型
-let feishuSink=null // 飞书那轮的输出收集器（只在 echo 打开时启用，助理模式默认关）
-let feishuTurnAt=0 // 上一句话从飞书来的时刻：这一轮跑完要把答案原文（或 md 文件）推回手机，而不是只报进度
-let lastActivity=Date.now() // 最近有人说话的时刻，助理据此判断「安静多久了」
+let lastActivity=Date.now()
 let feishuUiReady=false // 终端界面就绪前飞书状态先排队，免得裸输出盖住欢迎画面
 const feishuStatusQueue=[]
 function show(s,opts){
  const text=String(s)
  if(capture){capture.push(text);return}
- // echo 打开时，这一轮只把模型完整回答逐字回传手机，进度镜像让位，免得刷屏挤掉正文。
- if(feishuSink){if(opts?.ai)feishuSink.add(text)}
- // noFeishu 就是「这行只给终端看」：开机状态、连接提示这类过程信息不该再镜像到手机
- else if(!opts?.noFeishu){try{feishuAssistant?.mirror(text,opts)}catch{}}
  term.message(text,opts)
 }
 function format(m){
@@ -254,7 +249,8 @@ term.onQuizAnswer=(id,payload)=>{
 }
 feedbackHub.on('present',p=>{
  term.activity(p.id,p.item.question,'待答')
- if(!feishuSink)feishu.alert(feishuAskText(p)) // 手机端也在抢答通道里
+ // 纯对话：只有手机发起的这一轮里模型主动提问，才把问题发回手机原会话；终端任务的提问不往手机推。
+ if(job?.fromFeishu&&job.feishuTargets?.length)sendFeishuText(feishu,feishuAskText(p),job.feishuTargets).catch(()=>{})
  if(p.room&&p.room!==room){
   if(p.index===0)show(`  └ ${p.room} 加菲猫提问等你拍板：${p.item.question}（/answer ${p.id} <答案> 或 /panel 网页回答）`)
   return
@@ -286,40 +282,12 @@ feedbackHub.on('inject',({text,kind})=>{
  steerInto(text,'网页')
 })
 
-// ── 手机一键：飞书消息 = 终端输入一行；终端完整回答逐字分段推回手机，不截断 ──
-function feishuSinkStart(target,group){
- if(feishuSink&&!feishuSink.closed)feishuSink.close()
- const chunks=[]
- let timer=null,closed=false,sending=Promise.resolve()
- const flush=()=>{
-  if(!chunks.length)return sending
-  const body=chunks.join('\n')
-  chunks.length=0
-  sending=sending.then(()=>feishu.pushSegments(body,target,group,{exact:true,maxLen:1800})).catch(()=>0)
-  return sending
- }
- const sink={last:Date.now(),startedAt:Date.now(),get closed(){return closed},
-  add(text){
-   const s=String(text??'').trim().replace(/^●\s*加菲猫(?:[^\n]*)\n\s{0,2}/,'').trim()
-   if(!s||/^[\s│└─·]+$/.test(s)||/^❯/.test(s))return // 不回显用户自己那行
-   chunks.push(s);sink.last=Date.now()
-   if(chunks.join('\n').length>1800){clearTimeout(timer);timer=null;flush()}
-  },
-  flushNow(){clearTimeout(timer);timer=null;return flush()},
-  close(){if(closed)return;closed=true;clearTimeout(timer);timer=null;flush()}
- }
- const watch=setInterval(()=>{
-  if((!job&&Date.now()-sink.last>1200)||Date.now()-sink.startedAt>900000){
-   sink.close();clearInterval(watch);if(feishuSink===sink)feishuSink=null
-  }
- },1000)
- watch.unref?.()
- feishuSink=sink
- return sink
-}
+// 老回显通道（feishuSinkStart / echo）已拆掉：它和答案通道把同一段回答发两遍，
+// 而且是边跑边发，手机上看到的就是一串过程。飞书这轮现在只有一个出口：答案原文。
+
 function feishuAskText(p){
  const opts=(p.item?.options||[]).map((o,i)=>`${i+1}. ${o.label}${o.description?' — '+o.description:''}`).join('\n')
- return `加菲猫提问等你拍板：[${p.item?.header||''}] ${p.item?.question||''}${p.total>1?`（第 ${(p.index||0)+1}/${p.total} 题）`:''}\n${opts||'（开放题，随便写）'}\n在飞书直接回复选项编号、选项文字，或写你自己的想法。`
+ return `${p.item?.question||''}${p.total>1?`（${(p.index||0)+1}/${p.total}）`:''}\n${opts||'（直接回你的想法）'}`
 }
 const feishu=createFeishuBot({
  ...(process.env.WK_FEISHU_CONFIG?{configFile:process.env.WK_FEISHU_CONFIG}:{}),
@@ -347,53 +315,20 @@ const feishu=createFeishuBot({
    }catch(e){/* 题目已关闭 / 答案不合法 → 退化成插话，别把人卡住 */}
   }
   lastActivity=Date.now()
-  // 助理指令优先（状态/复盘/盯梢/静默/提醒），不是指令才当成给终端的一句话
-  const r=await feishuAssistant.handle(m.text,m)
-  if(r.handled)return
-  if(feishuAssistant.config.echo)feishuSinkStart(m.target,m.group)
-  // 以前这里回一句「收到，我盯着」——手机上只看到进度看不到答案，很废。
-  // 现在不抢先说话：这句话就是给加菲猫的提问，它跑完由 pushTurnAnswer 把答案原文（或 md 文件）推回来。
-  feishuTurnAt=Date.now()
-  const answered=await line(m.text,{source:'feishu',id:m.openId,chatId:m.chatId})
-  feishuTurnAt=0
-  if(!process.env.WK_MODEL&&!feishuAssistant.config.echo)await m.reply('还没连模型（终端用 wk.cmd 起），这句我先记着。')
-  return answered
+  // 纯对话：没有任何助理指令拦截（「状态」「复盘」「提醒」也都只是普通一句话，交给加菲猫回）。
+  if(!process.env.WK_MODEL){await m.reply('还没连模型，这句我答不了，稍后再叫我喵。');return}
+  await line(m.text,{source:'feishu',id:m.openId,chatId:m.chatId})
+  // 绑定回话目标：无论是新起的任务还是插队进当前任务，最终答案都原文发回这个手机会话。
+  if(!m.text.startsWith('/'))addFeishuTarget(job,m.target,m.group)
  }
-})
-
-// ── 飞书端侧助理：心跳巡检 + 异常盯梢 + 定期复盘，不把终端输出倒给手机 ──
-function feishuAssistantSnapshot(){
- let lastPostN=0,recent=[]
- try{
-  lastPostN=Number(hub.db.prepare('SELECT COALESCE(MAX(n),0) AS n FROM posts').get().n)||0
-  const rows=hub.db.prepare('SELECT n,doc FROM posts ORDER BY n DESC LIMIT 60').all().reverse()
-  const mine=[]
-  for(const row of rows){
-   let m;try{m=JSON.parse(row.doc)}catch{continue}
-   if(m&&m.room===room)mine.push(m)
-  }
-  recent=chatHistoryFromPosts(mine,16)
- }catch{}
- let goal=null
- try{goal=goals.view(room)}catch{}
- const askTimeout=+(process.env.WK_ASK_TIMEOUT_MS||600000)||600000
- const pending=currentRoomQuestions(room).map(q=>({
-  id:q.id,question:q.question||q.item?.question||'',
-  askedAt:q.expiresAt?q.expiresAt-askTimeout:0
- }))
- return {online:feishu.isOnline(),
-  job:job?{id:job.id,type:job.type,room:job.room,startedAt:job.startedAt||0,label:job.label||''}:null,
-  pending,goal,lastActivityAt:lastActivity,lastPostN,recent}
-}
-const feishuAssistant=createFeishuAssistant({
- ...(process.env.WK_FEISHU_ASSISTANT_STATE?{stateFile:process.env.WK_FEISHU_ASSISTANT_STATE}:{}),
- bot:feishu,collect:feishuAssistantSnapshot,
- ...(process.env.WK_FEISHU_REFLECT_MODEL==='1'&&process.env.WK_MODEL?{generate:execGenerate()}:{})
 })
 
 // 无痕会话：人格与主提示词照旧，只把「我攒下的那些记忆」和「之前那一大坨上下文」留在门外。
 // 加菲猫还是加菲猫，只是不再每轮把整个记忆库和十三万 token 的旧账重新背一遍。
 let bareMode=false
+// 长文深聊：工具压到只读几个、轮次给个小预算，剩下全用来写正文。和 /bare 互不干扰，
+// 一个管「带不带旧账」，一个管「这局是写文章还是干活」。
+let deepMode=false
 // 进无痕前那一刻的历史快照：直接退出时用它回滚（当草稿纸撕了），/promote 转正才留。
 let bareSnapshot=null
 function autoMemoryOff(){try{return hub.db.prepare("SELECT v FROM wk_pref WHERE k='auto_memory'").get()?.v==='off'}catch{return false}}
@@ -632,7 +567,8 @@ function forkFrom(it,ctx){
  const kept=sessions.get(id).messages,dropped=ctx.msgs.length-cut
  show(`── 已从 #${cut} 分叉：新会话「${sessions.get(id).title}」接上 ${kept} 条上文，从这句起 ${dropped} 条留在原会话；原话已填进输入行，改完回车即可重问（/resume 可切回原会话）`)
 }
-function promptFor(r=''){return barePrompt(r||room||'私聊',bareMode)}
+// 提示符是最显眼的位置：模式一开就得看见，不然写了半天不知道自己在哪个档位。
+function promptFor(r=''){const base=barePrompt(r||room||'私聊',bareMode);return deepMode?('长文 · '+base):base}
 function switchTo(r){for(const id of term.live.keys())term.cancelLive(id);room=r;channel(r);term.setPrompt(promptFor(r));term.resetStreams();syncQuiz();if(!term.ttty)showRecent();else show(`── ${r}`)}
 function discard(lane){
  const api=channel(job.room).members[lane.name].api
@@ -669,48 +605,14 @@ async function runSwarm(goal){
   t?.unref?.()
  }
 }
-// ── 往手机推「答案」，不是「进度」 ──
-// 飞书问一句、或者回答很长：正文原样推回去（超过阈值由 assistant 自动打包成 .md 文件）。
-// 短句只推一行摘要，别让手机上出现「收到我盯着」这种空话。
-function pushTurnAnswer(text,fromFeishu){
- try{
-  const body=String(text??'').trim()
-  if(!body)return
-  const chars=Array.from(body.replace(/\n/g,'')).length
-  const limit=Number(feishuAssistant.config?.longAsFile)||900
-  if(fromFeishu||chars>limit){
-   feishuAssistant.noteEvent('answer',body)
-   pushAnswerFiles(body)
-   return
-  }
-  const first=body.split('\n').map(l=>l.trim()).find(l=>l&&!/^[·•\-*>#|]/.test(l))||body
-  feishuAssistant.noteEvent('done',first.slice(0,160))
- }catch{}
-}
-// 答案里点名的本地文件，一并甩到手机（最多 2 个、单个 ≤20MB），省得再回终端 /feishu push
-function pushAnswerFiles(text){
- try{
-  const seen=new Set();let n=0
-  for(const raw of String(text??'').match(/[A-Za-z]:[\\/][^\s"'`）)】，。；;]+/g)||[]){
-   const f=raw.replace(/[.。,，;；:：)）\]】]+$/,'')
-   if(seen.has(f))continue
-   seen.add(f)
-   let st
-   try{st=statSync(f)}catch{continue}
-   if(!st.isFile()||st.size>20*1024*1024)continue
-   Promise.resolve(feishuAssistant.sendFile(f,{caption:'📎 '+path.basename(f)})).catch(()=>{})
-   if(++n>=2)break
-  }
- }catch{}
-}
+// 飞书只回对话原文：不打包 md、不带附件、不加「收工/复盘」前缀，终端任务不向手机推送。
 async function run(type,arg,opts={}){
  if(job)return show('已有任务，先 /stop 或直接插话')
  const r=room,ch=channel(r),batchRoom=opts.goalBatch||null
  let batchFailed=false
  if(person.jobs.has(r))return show('该频道已有任务')
  const id=userPost(r,'*',type==='模型'?arg:type+' '+arg,{kind:'turn'})
- const j=job={ctrl:new AbortController(),paused:false,room:r,type,id,label:String(arg).slice(0,120),members:[],updates:[],interjections:[],askAnswers:[],fromFeishu:!!(feishuTurnAt&&Date.now()-feishuTurnAt<8000)}
- if(j.fromFeishu)feishuTurnAt=0
+ const j=job={ctrl:new AbortController(),paused:false,room:r,type,id,label:String(arg).slice(0,120),members:[],updates:[],interjections:[],askAnswers:[],fromFeishu:opts.source==='feishu',feishuTargets:[]}
  const timer=setTimeout(()=>j.ctrl.abort(Error('任务超时')),+(process.env.WK_TASK_TIMEOUT_MS||1800000)||1800000)
  const signal=j.ctrl.signal,key=`task:${id}`
  term.resetStreams()
@@ -745,7 +647,7 @@ async function run(type,arg,opts={}){
    const prior=history.get(scopeKey(r))||[]
    const localPol={...ctxConfig,rules:rulesFor(hub.db,r),layers:{...roomLayers(hub.db,r),...ctxConfig.layers}}
    const lens=unveil(arg,prior,r==='私聊'?path.join(homeDir,'reflection'):null)
-   await readyMcp;const guiding=guideMode(process.env.WK_MODEL,modelCfg);const bareCtx=bareMode?{...localPol,softCapTokens:BARE_SOFT_CAP}:localPol;const text=await runAgent({root,prompt:arg,generate:ollama(()=>process.env.WK_MODEL||''),toolList:guiding?filterGuideTools(TOOL_SPECS):undefined,permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:+(process.env.WK_MAX_ROUNDS||500)||500,identity:identityFor({bare:bareMode,profile:r==='私聊'?person.profile():'你是加菲猫，群聊助理。',memory:bareMode?'':recall(r),guide:guiding?GUIDE_SYSTEM:''}),history:lens.history,updates:j.updates,context:bareCtx,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{if(!bareMode&&(built?.plan?.compressed||built?.plan?.triggered))recordCompression(hub.db,built.plan,{room:r})},onUsage:reportUsage,
+   await readyMcp;const guiding=guideMode(process.env.WK_MODEL,modelCfg);const bareCtx=bareMode?{...localPol,softCapTokens:BARE_SOFT_CAP}:localPol;const deepTools=deepMode?filterDeepTools(TOOL_SPECS):null;const text=await runAgent({root,prompt:arg,generate:ollama(()=>process.env.WK_MODEL||''),toolList:deepTools??(guiding?filterGuideTools(TOOL_SPECS):undefined),permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,scope:()=>accessCfg.scope,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:deepMode?DEEP_MAX_ROUNDS:(+(process.env.WK_MAX_ROUNDS||500)||500),minDeepChars:deepMode?DEEP_MIN_CHARS:undefined,expansionNudge:deepMode?DEEP_EXPANSION_NUDGE:'',identity:identityFor({bare:bareMode,profile:r==='私聊'?person.profile():'你是加菲猫，群聊助理。',memory:bareMode?'':recall(r),guide:guiding?GUIDE_SYSTEM:''})+(deepMode?'\n'+DEEP_SYSTEM:''),history:lens.history,updates:j.updates,context:bareCtx,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{if(!bareMode&&(built?.plan?.compressed||built?.plan?.triggered))recordCompression(hub.db,built.plan,{room:r})},onUsage:reportUsage,
     askUser:async(q,sig)=>{
      const res=await feedbackHub.ask(q,{signal:sig,room:r,timeoutMs:+(process.env.WK_ASK_TIMEOUT_MS||600000)||600000})
      if(Array.isArray(res.answers))for(const a of res.answers)j.askAnswers.push(`${a.question} → ${a.skipped?'（跳过）':(a.other||a.answer)}${a.notes?`（见解：${a.notes}）`:''}`)
@@ -753,6 +655,8 @@ async function run(type,arg,opts={}){
     },
     // 轮次用尽先问人，不把没做完的任务直接判失败；终端/网页/飞书三条抢答通道复用提问面板。
     onMaxRounds:async({maxRounds})=>{
+     // 长文模式的轮次上限就是「工具预算」：花完就该用正文收口，不该弹窗问人要不要接着翻文件。
+     if(deepMode)return {extra:0}
      if(maxRounds>=200)return {extra:0}
      let res
      try{
@@ -782,13 +686,13 @@ async function run(type,arg,opts={}){
      if(j.done)return
      if(actor==='工具'&&room===r&&term.ttty){
       try{
-       if(body?.phase==='start'){const d=describeToolCall(body.name,body.args);term.toolStart?.({id:body.id,name:body.name,title:d.title,label:d.label,detail:d.detail,args:body.args});j.toolAction=d.action;if(!j.fromFeishu)try{feishuAssistant?.mirror('· 工具：'+d.action)}catch{};term.setRunStats?.({active:true,startedAt:j.startedAt,tokens:uiTokens,estimated:uiEst,activity:d.action,streaming:false})}
+       if(body?.phase==='start'){const d=describeToolCall(body.name,body.args);term.toolStart?.({id:body.id,name:body.name,title:d.title,label:d.label,detail:d.detail,args:body.args});j.toolAction=d.action;term.setRunStats?.({active:true,startedAt:j.startedAt,tokens:uiTokens,estimated:uiEst,activity:d.action,streaming:false})}
        else if(body?.phase==='end'){term.toolEnd?.({id:body.id,ok:body.ok!==false,resultSummary:body.aborted?'已中止':body.ok===false?'执行失败':`完成 · 返回 ${body.resultChars||0} 字符`});j.toolAction='';term.setRunStats?.({active:true,startedAt:j.startedAt,tokens:uiTokens,estimated:uiEst,activity:'',streaming:uiStreaming})}
       }catch{}
      }
      else if(actor==='用量'&&room===r){uiTokens=Number(body?.totalTokens)||0;uiEst=!!body?.estimated;uiStreaming=!!body?.streaming;try{term.setRunStats?.({active:true,startedAt:j.startedAt,tokens:uiTokens,estimated:uiEst,activity:j.toolAction||'',streaming:uiStreaming})}catch{}}
      else if(actor==='加菲猫')hub.stream(r,actor,body)
-     else if(actor==='进度'){if(term.ttty){term.progress(body,job?`task:${job.id}`:'task');if(!j.fromFeishu)try{feishuAssistant?.mirror(String(body))}catch{}}else show(body)}
+     else if(actor==='进度'){if(term.ttty)term.progress(body,job?`task:${job.id}`:'task');else show(body)}
      else if(actor==='状态'&&(!term.ttty||body.startsWith('工具失败')))hub.stream(r,actor,body)
     },
     approve:(detail,signal)=>new Promise((resolve,reject)=>{
@@ -811,20 +715,18 @@ async function run(type,arg,opts={}){
    try{lens.finish()}catch{show('解蔽记录未保存')}
    const extraUser=[...j.interjections.map(t=>({role:'user',content:t})),...(j.askAnswers.length?[{role:'user',content:'【本轮用户拍板记录】\n'+j.askAnswers.join('\n')}]:[])]
    history.set(scopeKey(r),[...prior,{role:'user',content:arg},...extraUser,{role:'assistant',content:text}].slice(-Math.max(2,2*(ctxConfig.recentTurns??4))))
-   pushTurnAnswer(text,j.fromFeishu)
+   if(j.feishuTargets?.length)await sendFeishuText(feishu,text,j.feishuTargets).catch(()=>{})
   }
   if(room===r&&type==='读文件')term.activity(key,'读取完成','done')
   if(type!=='模型'||!term.ttty)show(status(id,'系统','完成'))
-  if(!feishuSink&&type!=='模型')feishuAssistant.noteEvent('done',String(arg).slice(0,120))
  }catch(e){
   if(!signal.aborted)batchFailed=true
   if(room===r&&!signal.aborted)term.activity(key,e.message,'失败')
   show(status(id,'系统',signal.aborted?(signal.reason?.message==='任务超时'?'任务超时':'已停止'):`未完成：${e.message}`))
-  if(!feishuSink&&!signal.aborted)feishuAssistant.noteEvent('fail',e.message)
+  if(!signal.aborted&&j.feishuTargets?.length)await sendFeishuText(feishu,'出了点问题：'+String(e.message||e).slice(0,300),j.feishuTargets).catch(()=>{})
  }
  finally{
   clearTimeout(timer);j.done=true;if(job===j)job=null;j.endWait?.();term.clearProgress(key)
-  try{feishuSink?.flushNow()}catch{}
   // 收尾统一交给 endRun：HUD 熄灯、计时器停、工具计数行与任务树一起清，然后把正常输入框画回来
   try{term.endRun?.()}catch{}
   if(batchRoom){
@@ -1037,7 +939,7 @@ function modelPick(rows){
 // ── 交互设置向导：/access /settings /context /feishu /panel 无参进菜单，数字键/方向键/搜索/自由输入 ──
 let wizardStack=[],wizardKey=null
 function wizardCtx(){return {access:accessCfg,approval:approvalMode,context:ctxConfig,
- feishu:{status:feishu.status(),assistant:feishuAssistant.status(),feedbackUrl:feedbackHub.url}}}
+ feishu:{status:feishu.status()}}}
 function openWizard(key,notice=''){
  if(!term.ttty)return false
  const spec=menuFor(key,wizardCtx())
@@ -1071,6 +973,11 @@ function wizardSelect(key,it){
   const l=ACCESS_LEVELS.find(x=>x.id===r.cfg.level)
   return backWizard('access','已切换访问等级：'+(l?.label||r.cfg.level))
  }
+ if(id.startsWith('set:scope:')){
+  const r=applyAccessArg(accessCfg,'scope '+id.slice(10));if(r.changed)setAccessCfg(r.cfg)
+  const s=ACCESS_SCOPES.find(x=>x.id===r.cfg.scope)
+  return backWizard('access','可访问范围：'+(s?.label||r.cfg.scope)+' · '+(s?.hint||''))
+ }
  if(id.startsWith('set:approval:')){
   const v=id.slice(13);setApprovalMode(v)
   return backWizard('root','已切换审批等级：'+(APPROVAL_MODES.find(x=>x.id===v)?.label||v))
@@ -1090,14 +997,6 @@ function wizardSelect(key,it){
   const k=id.slice(15)
   try{applyContextSetting(k,ctxConfig[k]===false);return backWizard('context',`已开启${k==='enabled'?'上下文压缩':'自动压缩'}`)}
   catch(e){return backWizard('context',e.message)}
- }
- if(id.startsWith('toggle:feishu:')){
-  const k=id.slice(14),v=!(k==='alert'?feishu.status().alert:feishuAssistant.status()[k])
-  if(k==='alert')feishu.setAlert(v)
-  else if(k==='watch')feishuAssistant.setWatch(v)
-  else if(k==='echo')feishuAssistant.setEcho(v)
-  else if(k==='mirror')feishuAssistant.setMirror(v)
-  return backWizard('feishu',`已${v?'开启':'关闭'} ${k}`)
  }
  if(id==='context.show'){dismissWizard();return show('上下文 '+JSON.stringify(ctxConfig)+' 临时规则 '+JSON.stringify(rulesFor(hub.db,room)))}
  if(id==='context.audit'){dismissWizard();return show(JSON.stringify(recentCompressions(hub.db,room,5)))}
@@ -1295,41 +1194,16 @@ s=s.trim();if(!s)return term.prompt()
  if(cmd==='/feishu'){
   const parts=arg.split(/ +/).filter(Boolean),sub=parts[0]||'status',st=feishu.status()
   if(term.ttty&&!parts[0])return openWizard('feishu')
-  if(sub==='test'){const ok=await feishu.push('飞书手机一键已连通，伟大的加菲猫大人可以直接说话喵');return show(ok?'测试消息已发出':'测试消息没发出去（检查长连接、app 权限与推送目标）')}
+  if(sub==='test'){const ok=await feishu.push('飞书已连上，直接发话就行喵');return show(ok?'测试消息已发出':'测试消息没发出去（检查长连接与 app 配置）')}
   if(sub==='targets'){const d=feishu.targets();return show('记住的群：'+(Object.keys(d.chats).join('、')||'无')+'\n记住的用户：'+(Object.keys(d.users).join('、')||'无'))}
-  if(sub==='alert'){
-   const on=parts[1]
-   if(!['on','off'].includes(on))return show('用法：/feishu alert on|off')
-   feishu.setAlert(on==='on');return show('飞书告警已'+(on==='on'?'开启':'关闭'))
-  }
-  if(['watch','echo','mirror'].includes(sub)){
-   const on=parts[1]
-   if(!['on','off'].includes(on))return show(`用法：/feishu ${sub} on|off`)
-   const v=sub==='watch'?feishuAssistant.setWatch(on==='on'):sub==='echo'?feishuAssistant.setEcho(on==='on'):feishuAssistant.setMirror(on==='on')
-   const name={watch:'主动盯梢',echo:'终端原样回显',mirror:'进度精简同步'}[sub]
-   return show('飞书助理'+name+'已'+(v?'开启':'关闭'))
-  }
-  if(sub==='push'||sub==='file'){
-   // /feishu push <路径>：终端里生成的东西直接原样甩到手机，不经过文字层
-   const p=parts.slice(1).join(' ')
-   if(!p)return show('用法：/feishu push <文件路径>（图片也行，直接当图片发，不当文字堆）')
-   const r=await feishuAssistant.sendFile(p)
-   return show(r.ok?'✓ 已把 '+p+' 发到飞书':'没发出去：'+r.reason)
-  }
-  if(sub==='reflect'){await feishuAssistant.reflect({force:true});return show('复盘已推到飞书')}
-  if(sub!=='status')return show('用法：/feishu [status|test|targets|push 路径|alert on|off|watch on|off|echo on|off|mirror on|off|reflect]')
-  const as=feishuAssistant.status()
+  if(sub!=='status')return show('用法：/feishu [status|test|targets]')
   return show([
-   '飞书端侧助理：'+(st.online?'已连上':'未连上')+'（'+st.state+'）',
-   `启用 ${st.enabled} · SDK ${st.sdk?'已装':'缺失'} · 告警 ${st.alert} · app_id ${st.appId||'未配置'}`,
-   `记住的群 ${st.chats} 个 / 用户 ${st.users} 个 · 当前会话 ${st.current||'无'}`,
-   `盯梢 ${as.watch?'开着':'关了'} · 巡检 ${as.heartbeatMs/1000}s · 原样回显 ${as.echo?'开':'关'} · 进度镜像 ${as.mirror?'开':'关'}（短的一句说，超 ${as.longAsFile} 字打包成 md 发文件） · 近一小时推送 ${as.pushesLastHour}/${as.maxPushesPerHour}`,
-   `访问权限：${accessCfg.level}（/access 修改，默认完全控制）`,
-   `复盘已沉淀 ${as.reflections} 份 · 下次自动复盘水位 ${as.lastPostN} · 待触发提醒 ${as.pendingReminders} 个`+(as.snoozeLeft?` · 静默还剩 ${as.snoozeLeft} 分钟`:'')+(as.quietHours?` · 免打扰 ${as.quietHours}`:''),
+   '飞书手机对话：'+(st.online?'已连上':'未连上')+'（'+st.state+'）· 纯对话模式',
+   '手机上你发一句，加菲猫回一句原文纯文字；不报进度、不推复盘盯梢、不打包文件、不带附件。',
+   `app_id ${st.appId||'未配置'} · 记住的群 ${st.chats} 个 / 用户 ${st.users} 个 · 当前会话 ${st.current||'无'}`,
+   `访问权限：${accessCfg.level}（/access 修改）· 可访问范围：${ACCESS_SCOPES.find(x=>x.id===accessCfg.scope)?.label||accessCfg.scope}`,
    st.reason?'原因：'+st.reason:'',
-   st.lastError?'最近错误：'+st.lastError:'',
-   '手机用法：发「状态」「复盘」「回看」「盯住」「别盯了」「安静 30」「提醒 20分钟 后 xxx」「帮助」；其余的话照旧干活。',
-   '输入 /feishu 打开交互菜单喵（状态、测试、告警/盯梢/回显/镜像开关、复盘）'
+   st.lastError?'最近错误：'+st.lastError:''
   ].filter(Boolean).join('\n'))
  }
  if(cmd==='/goal'){
@@ -1502,10 +1376,18 @@ s=s.trim();if(!s)return term.prompt()
   }
   return switchModelTo(next,{persist:!temp})
  }
+ if(DEEP_ALIASES.includes(cmd)){
+  // 三个动作都要能一句话到位：/deep 翻面、/deep on 硬开、/deep off 硬关。
+  const was=deepMode
+  deepMode=parseModeArg(arg,deepMode).on
+  try{term.setPrompt(promptFor(room))}catch{}
+  // 状态没变也回一句，别让人敲了没反应还以为卡住
+  if(deepMode===was&&/^(on|yes|开|开启|打开|要)$/i.test((arg||'').trim()))return show(renderDeep(true)+'\n（本来就在长文模式，不用再开）')
+  if(deepMode===was&&/^(off|no|exit|退出|关|关掉|关闭|不看了)$/i.test((arg||'').trim()))return show(renderDeep(false)+'\n（本来就不在长文模式）')
+  return show(renderDeep(deepMode))
+ }
  if(cmd==='/bare'||cmd==='/clean'||cmd==='/无痕'){
-  const how=(arg||'').trim().toLowerCase()
-  if(/^(off|no|exit|退出|关)$/i.test(how))bareMode=false
-  else bareMode=!bareMode
+  bareMode=parseModeArg(arg,bareMode).on
   if(bareMode){
    // 进来先记下旧账和快照：旧上下文不跟进来，但撕掉之前得留个回滚点。
    bareSnapshot=history.get(scopeKey(room))||[]
@@ -1833,7 +1715,7 @@ s=s.trim();if(!s)return term.prompt()
  if(cmd==='/branch')return branchPick(arg)
  if(cmd==='/read'&&arg)return run('读文件',arg)
  if(cmd==='/ask'&&(!arg||normaliseApprovalMode(arg)))return approvalPick(arg)
- if(cmd==='/ask'&&arg&&process.env.WK_MODEL)return run('模型',arg)
+ if(cmd==='/ask'&&arg&&process.env.WK_MODEL)return run('模型',arg,{source})
  if(cmd==='/answer'&&rest.length>=1){
   const id=rest[0],hubReq=feedbackHub.pendingSnapshot().find(q=>q.id===id)
   if(hubReq){
@@ -1921,7 +1803,7 @@ s=s.trim();if(!s)return term.prompt()
  }
  if(!process.env.WK_MODEL)userPost(room,'*',s,{kind:'turn'})
  if(!process.env.WK_MODEL)show('离线记录模式，使用 wk.cmd 读取模型.txt 连接远程模型')
- else run('模型',s)
+ else run('模型',s,{source})
 }
 term.on('line',s=>{lastActivity=Date.now();line(s)});term.on('interrupt',()=>{if(swarmJob&&!job){swarmAbort();term.setRunStats?.({active:false,startedAt:0});return show('  └ 车道全停了，喵')}if(job){stop();term.setRunStats?.({active:false,startedAt:0})}else term.close()})
 term.on('branch-pick',()=>branchPick())
@@ -1947,7 +1829,6 @@ function shutdown(code=0){
  try{for(const t of person.jobs.activeTasks())t.ctrl.abort()}catch{}
  try{swarmAbort()}catch{}
  try{stop()}catch{}
- try{feishuAssistant.stop()}catch{}
  try{feishu.stop()}catch{}
  try{mcp.closeAll()}catch{} // 杀掉 MCP stdio 子进程，否则它们会留下来占端口、吃内存
  try{feedbackHub.close?.()?.catch?.(()=>{})}catch{}
@@ -1960,7 +1841,7 @@ function shutdown(code=0){
  setTimeout(()=>process.exit(code),80).unref()
 }
 term.on('close',()=>{closed=true;shutdown()})
-term.menuSource=()=>({members:Object.keys(channel(room).members),rooms:Object.keys(ROSTER).filter(r=>r!=='私聊'&&!r.includes(' / ')),model:!!process.env.WK_MODEL,bare:bareMode})
+term.menuSource=()=>({members:Object.keys(channel(room).members),rooms:Object.keys(ROSTER).filter(r=>r!=='私聊'&&!r.includes(' / ')),model:!!process.env.WK_MODEL,bare:bareMode,deep:deepMode})
 term.contextLabel=()=>{
  const base=room==='私聊'?`加菲猫 · ${job?.room===room?'忙着呢':process.env.WK_MODEL?(process.env.WK_REMOTE?'远程模型':'本地模型'):'本地记录'}`:`${room}  ${job?.room===room?'工作中':'空闲'}`
  const g=goals.view(room)
@@ -1998,19 +1879,18 @@ feedbackHub.onDeckType=cmd=>{
  return true
 }
 feishu.start().catch(e=>show('  └ 飞书手机一键启动失败：'+e.message))
-feishuAssistant.start()
 // 开机跟网关对一次价（3 秒上限，不通就算了，缓存照样能算）：单价不准，成本提示就是骗自己。
 if(process.env.WK_REMOTE)Promise.race([refreshPrices(),wait(3000).then(()=>0)]).catch(()=>{})
 term.start()
 if(term.ttty){
  term.home()
  const dir=root.length<24?root:(root.slice(0,2)+'…'+Array.from(root).slice(-Math.min(20,Math.floor(term.cols/2)-4)).join(''))
- const mode=process.env.WK_MODEL?`${bareMode?'无痕 · ':''}加菲猫 · ${process.env.WK_REMOTE?'远程模型':'本地模型'}${!bareMode&&guideMode(process.env.WK_MODEL,modelCfg)?' · 指导':''}`:'加菲猫 · 本地记录'
+ const mode=process.env.WK_MODEL?`${bareMode?'无痕 · ':''}${deepMode?'长文 · ':''}加菲猫 · ${process.env.WK_REMOTE?'远程模型':'本地模型'}${!bareMode&&guideMode(process.env.WK_MODEL,modelCfg)?' · 指导':''}`:'加菲猫 · 本地记录'
  term.printLines(welcome(term.ink,term.cols,dir,mode,{model:process.env.WK_MODEL?(process.env.WK_MODEL+(tagOf(modelCfg,process.env.WK_MODEL)?`「${tagOf(modelCfg,process.env.WK_MODEL)}」`:'')+(priceOf(process.env.WK_MODEL)?` $${priceOf(process.env.WK_MODEL).in}/$${priceOf(process.env.WK_MODEL).out}`:'')+(activeGroup()&&Number.isFinite(groupRatio(activeGroup()))?` ×${groupRatio(activeGroup())} ${activeGroup()}`:'')+(process.env.WK_REMOTE?'（远程）':'（本地）')):'没连模型',access:(APPROVAL_MODES.find(x=>x.id===approvalMode)||{}).label||approvalMode,skin:term.ink.name,rows:term.rows}));term.renderInput()
 }else show(copy.title+'\n'+copy.hello)
 // 开局只留一行状态、一行记忆：细节都能用 /panel /memory /feishu 自己查，
 // 别一上来把五条功能说明书糊在脸上。
-show('  └ 面板 /panel · 长期记忆：'+memoryStats(mem).active+' 条已确认 · 自动捕获：'+(autoMemoryOff()?'关':'开')+' · 上下文上限：'+(Number(ctxConfig.softCapTokens)>0?Math.round(Number(ctxConfig.softCapTokens)/1000)+'k/轮':'按窗口')+(bareMode?' · 无痕 · /promote 转正':' · /bare 省着聊')+' · 飞书'+(feishu.config.enabled?'在线':'关'))
+show('  └ 面板 /panel · 长期记忆：'+memoryStats(mem).active+' 条已确认 · 自动捕获：'+(autoMemoryOff()?'关':'开')+' · 上下文上限：'+(Number(ctxConfig.softCapTokens)>0?Math.round(Number(ctxConfig.softCapTokens)/1000)+'k/轮':'按窗口')+(deepMode?' · 长文 · /deep 退出':(bareMode?' · 无痕 · /promote 转正':' · /bare 省着聊 · /deep 写长文'))+' · 飞书'+(feishu.config.enabled?'在线':'关'))
 feishuUiReady=true
 for(const l of feishuStatusQueue.splice(0))show(l,{noFeishu:true})
 // 启动恢复：只处理未完成的交接/提问/回答，已 applied 的永不重跑。

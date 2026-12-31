@@ -63,7 +63,7 @@ async def test():
    await call('synopsis',book=book,action='append',module=17,version=two['version'],values={'反转引擎':'A'},error=True)
    await call('synopsis',book=book,action='patch',module=17,version=two['version'],values={'新解释':'改口'},error=True)
    back=await call('synopsis',book=book,action='restore',target=one['version'],version=two['version']);assert len(back['modules']['17'])==1
-   assert (await call('brief',book=book,number=1))['style'].strip()
+   assert '叶飞' in (await call('brief',book=book,number=1))['style']
    voice=await call('synopsis',book=book,action='append',module=30,version=back['version'],values={'原话':'  未定口述  '})
    assert voice['modules']['30'][0]['原话']=='  未定口述  '
    page=await call('synopsis',book=book,action='patch',module=29,version=voice['version'],values={'衡':'问题甲','旁支':'暂存乙'})

@@ -16,8 +16,9 @@
 //    供 src/tool-executor.mjs 的 isConcurrencySafe 合并 CODEX_CONCURRENCY_SAFE。
 import {spawn,spawnSync} from 'node:child_process'
 import fs from 'node:fs/promises'
-import {realpathSync} from 'node:fs'
+import {existsSync,realpathSync} from 'node:fs'
 import path from 'node:path'
+import {homedir} from 'node:os'
 import {randomUUID} from 'node:crypto'
 import {fetchWeb} from './src/web-fetch.mjs'
 import {resolvePermissions} from './src/approval.mjs'
@@ -35,7 +36,7 @@ export const CODEX_NATIVE_TOOLS=[
  {type:'function',function:{name:'write_stdin',description:'向运行中的 exec_command 会话送输入并读输出；wait_for_exit=true 等到进程退出',parameters:{type:'object',required:['session_id'],properties:{session_id:{type:'string'},chars:{type:'string'},append_newline:{type:'boolean'},yield_time_ms:{type:'number'},wait_for_exit:{type:'boolean'},pattern:{type:'string'}}}}},
  {type:'function',function:{name:'update_plan',description:'整表替换当前 todo 计划；每项含 text 与 status(pending|in_progress|completed)，至多一项 in_progress',parameters:{type:'object',required:['todos'],properties:{todos:{type:'array',items:{type:'object',properties:{text:{type:'string'},status:{type:'string',enum:['pending','in_progress','completed']}},required:['text']}}}}}},
  {type:'function',function:{name:'request_user_input',description:'需要用户拍板时发起 1-4 个阻塞选择题，每题 2-4 个选项；接到 Weekend 的 ask_user 面板',parameters:{type:'object',required:['questions'],properties:{questions:{type:'array',minItems:1,maxItems:4,items:{type:'object',properties:{question:{type:'string'},header:{type:'string'},multiSelect:{type:'boolean'},options:{type:'array',items:{type:'object',properties:{label:{type:'string'},description:{type:'string'},preview:{type:'string'}},required:['label','description']}}},required:['question','header','options']}}}}}},
- {type:'function',function:{name:'view_image',description:'读取工作区内图片并返回元数据与结果引用；完整 base64 数据用 read_result 按 ref 取',parameters:{type:'object',required:['path'],properties:{path:{type:'string'},detail:{type:'string',enum:['auto','low','high']}}}}},
+ {type:'function',function:{name:'view_image',description:'读取本机图片并返回元数据与结果引用；绝对路径原样传入，不要删掉目录只留文件名，全范围档可看整盘；完整 base64 数据用 read_result 按 ref 取',parameters:{type:'object',required:['path'],properties:{path:{type:'string'},detail:{type:'string',enum:['auto','low','high']}}}}},
  {type:'function',function:{name:'web_fetch',description:'只读抓取 http/https 网页正文（GitHub README、安装脚本、文档、API JSON）；禁内网地址，限 2 MiB，每次需审批；超长正文存 ref 用 read_result 分页读。自主查资料与安装文档靠它',parameters:{type:'object',required:['url'],properties:{url:{type:'string'},format:{type:'string',enum:['auto','html','json','raw']},max_chars:{type:'number'}}}}},
 ]
 export const CODEX_TOOL_NAMES=new Set(CODEX_TOOL_SPECS.map(t=>t.name))
@@ -274,6 +275,23 @@ async function checkPerm(kind,detail,signal,{opts,approve}){
 function codexOpts(opts){
  return {allowShell:false,shell:null,includeDataUrl:false,provider:null,maxOutputBytes:MAX_OUTPUT_BYTES,defaultYieldTimeMs:DEFAULT_YIELD_MS,onPlan:null,allowPrivateFetch:false,...(opts.codex||{})}
 }
+const denyImagePath=p=>{
+ const s=String(p||'').replace(/\\/g,'/')
+ return /^[a-z]:\/(?:windows|program files|program files \(x86\)|programdata|\$recycle\.bin|system volume information|recovery|perflogs)(?:\/|$)/i.test(s)
+  ||/^\/(?:proc|sys|dev|boot)(?:\/|$)/.test(s)
+}
+let IMAGE_DISK_ROOTS=null
+const imageDiskRoots=()=>{
+ if(IMAGE_DISK_ROOTS)return IMAGE_DISK_ROOTS
+ const out=[]
+ try{
+  if(process.platform==='win32'){
+   for(let c=67;c<=90;c++){const d=String.fromCharCode(c)+':\\';try{if(existsSync(d))out.push(realpathSync(d))}catch{}}
+  }else out.push(realpathSync('/'))
+ }catch{}
+ return IMAGE_DISK_ROOTS=out
+}
+const insideAny=(p,bases)=>bases.some(b=>{const r=path.relative(b,p);return !r.startsWith('..')&&!path.isAbsolute(r)})
 
 // ── 执行入口：返回 (q,signal)=>string，可直接替换/包装 agent-loop.mjs:63 的 execute ──
 export function createCodexTools({root,approve=async()=>{},opts={},registry=DEFAULT_REGISTRY,baseExecute=null}={}){
@@ -282,6 +300,39 @@ export function createCodexTools({root,approve=async()=>{},opts={},registry=DEFA
  const cx=codexOpts(opts)
  const plan=createPlanState()
  const perm=(kind,detail,signal)=>checkPerm(kind,detail,signal,{opts,approve})
+ // view_image 跟随访问范围档：不传 scope 默认严格锁工作根；main 传入 access 档（值或函数）后 all=整盘、custom=指定目录
+ // 每次调用实时求值，/access 中途切档立即生效；函数档是生产链路（main.mjs）的标准传法，绝不能再漏判成 project。
+ const imageScopeRef=()=>{const s=typeof opts.scope==='function'?opts.scope():opts.scope;return ['all','custom','project'].includes(s)?s:'project'}
+ const imageExtraRef=()=>{const list=typeof opts.extraRoots==='function'?opts.extraRoots():opts.extraRoots;return (Array.isArray(list)?list:[]).map(x=>{try{return realpathSync(x)}catch{return null}}).filter(Boolean)}
+ const imageBases=()=>{const s=imageScopeRef();return s==='all'?imageDiskRoots():s==='custom'?[...imageExtraRef(),realRoot]:[realRoot]}
+ function resolveImagePath(name){
+  const raw=String(name||'')
+  if(!raw)throw Error('路径不可用')
+  const imageScope=imageScopeRef(),imageExtra=imageExtraRef()
+  const isAbs=/^(?:[a-zA-Z]:[\\/]|[\\/]{2}|[\\/])/.test(raw)
+  let abs
+  if(isAbs){
+   if(imageScope==='project')throw Error('越界或链接')
+   abs=path.resolve(raw)
+   if(denyImagePath(abs)||!insideAny(abs,imageBases()))throw Error('越界或链接')
+  }else{
+   // 模型偶尔只留文件名丢掉目录：全范围/指定目录档在已授权目录里按名找一次，不盲扫整盘
+   const bare=!raw.includes('/')&&!raw.includes('\\')&&!raw.startsWith('.')&&imageScope!=='project'
+   const dirs=bare?[...imageExtra,...(imageScope==='all'?['Downloads','Desktop','Pictures','Documents','下载','桌面','图片','文档'].map(d=>path.join(homedir(),d)):[])]:[]
+   let found=null
+   for(const d of dirs){
+    try{const candidate=realpathSync(path.join(d,raw));if(!denyImagePath(candidate)&&insideAny(candidate,imageBases())){found=candidate;break}}catch{}
+   }
+   abs=found||safeRel(realRoot,raw)
+  }
+  let real
+  try{real=realpathSync(abs)}catch{throw Error('路径不可用：文件不存在或无法访问')}
+  if(denyImagePath(real)||!insideAny(real,imageBases()))throw Error('越界或链接')
+  const rel=path.relative(realRoot,real)
+  const segs=(rel.startsWith('..')?real.replace(/^[a-zA-Z]:\//,''):rel).replace(/\\/g,'/').split('/').filter(Boolean)
+  for(const x of segs)if(x.startsWith('.')||/^(data|node_modules|credentials|secrets?)(\.|$)/i.test(x))throw Error('路径不可用')
+  return real
+ }
 
  async function execCommand(q,signal){
   signal?.throwIfAborted?.()
@@ -346,7 +397,7 @@ export function createCodexTools({root,approve=async()=>{},opts={},registry=DEFA
 
  async function viewImage(q){
   const a=normaliseCodexArgs(q)
-  const abs=safeReal(realRoot,safeRel(realRoot,a.path))
+  const abs=resolveImagePath(a.path)
   const stat=await fs.stat(abs)
   if(!stat.isFile())throw Error(`view_image: not a file: ${abs}`)
   if(stat.size>IMAGE_MAX_BYTES)throw Error(`view_image: file too large (${stat.size} bytes)`)
@@ -402,12 +453,14 @@ export function createCodexTools({root,approve=async()=>{},opts={},registry=DEFA
 }
 
 // 包装器版：把 Codex 工具叠在 Weekend 原生 execute 之上，非 Codex 调用原样透传
+const CODEX_NAME_BY_LOWER=new Map([...CODEX_TOOL_NAMES].map(n=>[n.toLowerCase(),n]))
 export function attachCodexTools(baseExecute,{root,approve=async()=>{},opts={},registry=DEFAULT_REGISTRY}={}){
  if(typeof baseExecute!=='function')throw Error('attachCodexTools 需要 baseExecute 函数')
  const codexExecute=createCodexTools({root,approve,opts,registry})
  return async (q,signal)=>{
-  const name=typeof q?.tool==='string'?q.tool:q?.name
-  if(CODEX_TOOL_NAMES.has(name))return codexExecute(q,signal)
+  const rawName=typeof q?.tool==='string'?q.tool:q?.name
+  const name=CODEX_NAME_BY_LOWER.get(String(rawName||'').toLowerCase())
+  if(name)return codexExecute({...q,tool:name},signal)
   return baseExecute(q,signal)
  }
 }
