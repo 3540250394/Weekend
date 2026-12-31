@@ -8,7 +8,7 @@ export const ACTIONS=[
  {id:'ask',cmds:['ask'],args:'[审批等级|问题]',label:'审批等级',group:'对话',help:'/ask 打开审批等级选择器（↑↓ 选、Enter 生效，默认自动化）；/ask auto|lax|full|strict 直接切换；/ask 问题 模型单轮问答（需 WK_MODEL）'},
  {id:'chahua',cmds:['chahua','steer'],args:'补充/纠正内容',label:'插话',group:'对话',help:'/chahua 内容（别名 /steer）模型干活中或等你选择时立即插队补充 · 忙时直接打字回车同效 · 面板输入框也可插话'},
  {id:'panel',cmds:['panel','fankui'],args:'[open|url]',label:'网页反馈面板',group:'对话',help:'/panel 打开交互菜单（打开面板/查看地址）· /panel open 直接在浏览器打开 · /panel url 看地址'},
- {id:'feishu',cmds:['feishu'],args:'[status|test|targets]',label:'飞书手机对话',group:'对话',help:'飞书只做手机隔空对话：你发一句，加菲猫回原文纯文字（长文分段直发，不打包 md、不带附件、不报进度、不推复盘盯梢）。/feishu 查看连接状态或发测试消息'},
+ {id:'feishu',cmds:['feishu'],args:'[status|test|targets|mode on/off]',label:'飞书手机对话',group:'对话',help:'飞书默认「长文 + 纯聊」模式：主模型直接写长文、0 工具调用，手机发一句回原文纯文字（不打包文件、不报进度）。/feishu mode on|off 切换该模式（空参翻面，落盘记忆）· /feishu status|test|targets 查看状态/测试/目标'},
  {id:'who',cmds:['who'],args:'',label:'谁在忙',group:'任务',help:'/who 当前频道的运行成员与状态'},
  {id:'details',cmds:['details'],args:'',label:'展开或收起活动',group:'界面',help:'/details 展开或收起活动详情'},
  {id:'skin',cmds:['skin'],args:'[garfield|mondrian|paper]',label:'换皮肤',group:'界面',help:'/skin 看现在这套 · /skin garfield|mondrian|paper 立刻换配色，重启也记得'},

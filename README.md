@@ -28,6 +28,15 @@
 
 <img src="docs/images/cost.png" width="900" alt="发布任务的实际花费对比">
 
+## 1.4.6 更新了什么
+
+一句话：**飞书不再乱翻工具，直接写透；纯聊天也真的不挂工具了。**
+
+- **飞书默认「长文 + `/talk`」组合**：手机发来普通消息，直接用主模型写长文（`DEEP_SYSTEM` + 1200 字下限自动续写，写不完从断句接着写），全程 0 工具调用、不再弹「要不要继续加轮次」询问；回手机仍是原文纯文字分段直发，不加前后缀、不打包文件、不报进度。终端本地干活模式完全不受影响。
+- **零工具是代码级硬隔离，不靠提示词自律**：`agent()` 新增显式 `noTools` 参数——开启后本地工具与 MCP 工具的 schema 一律不进模型请求，系统提示词不拼「必须先调工具 / action」段落，模型就算幻觉输出工具 JSON 或 `toolCalls` 也不会执行任何本地或 MCP 工具（用户真让模型输出 JSON 正文也能正常返回）。
+- **顺手修了 `/talk` 的假无工具**：以前 `/talk` 传 `tools:[]` 仍会把 MCP 工具名塞回允许列表、把 MCP 说明拼进 system。现在 `/talk` 传 `noTools:true`，才是货真价实的纯聊天。
+- **开关 `/feishu mode [on|off]`**：支持硬开、硬关、空参翻面，状态落盘 `data/feishu_long_talk.json`（默认开，重启不丢）；`/feishu` 或 `/feishu status` 会显示当前模式，`/` 菜单、`/help`、Tab 补全都能看见。
+
 ## 1.4.5 更新了什么
 
 一句话：**脏活和摘要都交给便宜底座，贵模型不再暗烧，屏幕也不拿横幅刷屏。**
@@ -368,6 +377,7 @@ Weekend 的主体是一个终端里的 Agent 循环：它把对话、工具调�
 ├─ tools.mjs                工具注册表与本地工具实现
 ├─ modes.mjs                模式系统（普通、持续、专项模式的切换与提示词装配）
 ├─ src/deep.mjs             长文深度交流模式：只读工具白名单、轮次与字数推进、开关解析
+├─ src/feishu-mode.mjs      飞书「长文 + 纯聊」组合模式：开关解析、持久化与模式文案
 ├─ adapt.mjs                上下文适配：分层预算、裁剪、压缩
 ├─ compact.mjs              上下文压缩策略
 ├─ config.mjs               四分路径、TOML 配置、SQLite 迁移、备份
@@ -625,11 +635,9 @@ Copy-Item feishu_bot.example.json data\feishu_bot.json
 notepad data\feishu_bot.json
 ```
 
-`app_id` / `app_secret` 来自飞书开放平台的「企业自建应用」，要开长连接和消息权限。`data/` 整个目录被 `.gitignore` 排除，里面还会生成 `feishu_targets.json`（会话绑定）、`feishu_pending.json`、`feishu_reflections.jsonl`。也可以指定到别处：`WK_FEISHU_CONFIG=d:\cfg\feishu_bot.json`。
+`app_id` / `app_secret` 来自飞书开放平台的「企业自建应用」，要开长连接和消息权限。`data/` 整个目录被 `.gitignore` 排除，里面还会生成 `feishu_targets.json`（会话绑定）和 `feishu_long_talk.json`（飞书模式开关落盘）。也可以指定到别处：`WK_FEISHU_CONFIG=d:\cfg\feishu_bot.json`。
 
-起机器人：`python feishu_bot.py`。它是独立入口，不依赖 Node 那套。
-
-Node 侧那套（`src/feishu-bot.mjs` + `src/feishu-assistant.mjs`）的推送规矩写在代码里，可以按需改：短消息直接一条发；超过 `longAsFile`（默认 900 字，也在 `data/feishu_assistant.json` 里）就打包成 `.md` 传给手机，不把长文铺在聊天里；图片当图片发；报错只提炼成一句人话。终端里 `/feishu push <文件路径>` 可以手动推文件，`/feishu status` 看当前阈值和这一小时推了几条。
+Node 侧飞书机器人（`src/feishu-bot.mjs` + `src/feishu-dialogue.mjs`）随主程序 `npm start` 自动拉起长连接（配置里 `enabled: true` 时）。手机上发普通消息，加菲猫直接回原文纯文字（长文按段精确切分直发，不打包 md、不带附件、不加报告前缀、不推复盘盯梢），默认启用「长文 + `/talk` 纯聊」组合：主模型写长文、代码级 0 工具调用。想切回旧的底座工具模式用 `/feishu mode off`（再敲 `/feishu mode on` 或 `/feishu mode` 切回）；终端里 `/feishu status` 看连接与当前模式、`/feishu test` 发测试消息、`/feishu targets` 看记住的群和用户。
 
 ## 提示词与规则：仓库只带最小示例
 

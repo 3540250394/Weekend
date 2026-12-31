@@ -41,6 +41,7 @@ import {Hub,mailbox} from './hub.mjs'
 import {Terminal} from './terminal.mjs'
 import {createFeishuBot} from './src/feishu-bot.mjs'
 import {addFeishuTarget,sendFeishuText} from './src/feishu-dialogue.mjs'
+import {readFeishuLongTalk,writeFeishuLongTalk,parseFeishuModeArg,renderFeishuMode,FEISHU_LONG_TALK_IDENTITY} from './src/feishu-mode.mjs'
 import {mkdirSync,realpathSync,statSync,readdirSync,cpSync,existsSync,statfsSync,readFileSync,writeFileSync} from 'node:fs'
 import {createSessions,chatHistoryFromPosts} from './src/sessions.mjs'
 import {open} from 'node:fs/promises'
@@ -393,6 +394,8 @@ let deepMode=false
 // 底座接管主循环（默认开，代码硬路由不靠提示词）：只要配了执行底座（/model base），
 // 主对话整个 agent 工具循环（含只读工具与最终总结）的 generate 直接绑底座模型；主模型只用于 /talk 纯聊天。
 let guideChat=(()=>{try{const j=JSON.parse(readFileSync(path.join(homeDir,'guide_mode.json'),'utf8'));return j.on!==false}catch{return true}})()
+// 飞书专属「长文 + /talk」组合：主模型写长文、0 工具调用，默认开，落盘持久化，用 /feishu mode [on|off] 切换。
+let feishuLongTalk=readFeishuLongTalk(path.join(homeDir,'feishu_long_talk.json'))
 // 进无痕前那一刻的历史快照：直接退出时用它回滚（当草稿纸撕了），/promote 转正才留。
 let bareSnapshot=null
 // 长期记忆已彻底切换为腾讯 Hy-Memory 官方 SDK（src/hy-memory.mjs 驱动本地 Python server + 本地 30B 写入模型）。
@@ -726,7 +729,7 @@ async function run(type,arg,opts={}){
    const localPol={...ctxConfig,rules:rulesFor(hub.db,r),layers:{...roomLayers(hub.db,r),...ctxConfig.layers}}
    const lens=unveil(arg,prior,r==='私聊'?path.join(homeDir,'reflection'):null)
    if(!bareMode&&hyBridge.cfg.enabled)await prefetchMemory(r,arg)
-   await readyMcp;const useBaseLoop=guideChat&&!!execModel(modelCfg);const guiding=!useBaseLoop&&guideMode(process.env.WK_MODEL,modelCfg)&&!!execModel(modelCfg);const bareCtx=bareMode?{...localPol,softCapTokens:BARE_SOFT_CAP}:localPol;const deepTools=deepMode?filterDeepTools(TOOL_SPECS):null;const meta=await runAgent({root,prompt:arg,returnMeta:true,memoryText:bareMode?'':recall(r),evolution:mainEvolution,generate:useBaseLoop?ollama(()=>execModel(modelCfg)):ollama(()=>process.env.WK_MODEL||''),compactModel:execModel(modelCfg)||'',tools:deepTools??(guiding?filterGuideTools(TOOL_SPECS):undefined),permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,scope:()=>accessCfg.scope,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:deepMode?DEEP_MAX_ROUNDS:(+(process.env.WK_MAX_ROUNDS||500)||500),minDeepChars:deepMode?DEEP_MIN_CHARS:undefined,expansionNudge:deepMode?DEEP_EXPANSION_NUDGE:'',identity:identityFor({bare:bareMode,profile:r==='私聊'?person.profile():'你是加菲猫，群聊助理。',memory:'',guide:guiding?GUIDE_SYSTEM:''})+(deepMode?'\n'+DEEP_SYSTEM:''),history:lens.history,updates:j.updates,context:bareCtx,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{
+   await readyMcp;const feishuPure=j.fromFeishu&&feishuLongTalk;const useBaseLoop=!feishuPure&&guideChat&&!!execModel(modelCfg);const guiding=!feishuPure&&!useBaseLoop&&guideMode(process.env.WK_MODEL,modelCfg)&&!!execModel(modelCfg);const bareCtx=bareMode?{...localPol,softCapTokens:BARE_SOFT_CAP}:localPol;const deepTools=deepMode?filterDeepTools(TOOL_SPECS):null;const meta=await runAgent({root,prompt:arg,returnMeta:true,memoryText:bareMode?'':recall(r),evolution:mainEvolution,generate:useBaseLoop?ollama(()=>execModel(modelCfg)):ollama(()=>process.env.WK_MODEL||''),compactModel:execModel(modelCfg)||'',tools:feishuPure?[]:(deepTools??(guiding?filterGuideTools(TOOL_SPECS):undefined)),noTools:feishuPure,permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,scope:()=>accessCfg.scope,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:feishuPure?6:(deepMode?DEEP_MAX_ROUNDS:(+(process.env.WK_MAX_ROUNDS||500)||500)),minDeepChars:(feishuPure||deepMode)?DEEP_MIN_CHARS:undefined,expansionNudge:(feishuPure||deepMode)?DEEP_EXPANSION_NUDGE:'',identity:identityFor({bare:bareMode,profile:r==='私聊'?person.profile():'你是加菲猫，群聊助理。',memory:'',guide:guiding?GUIDE_SYSTEM:''})+((feishuPure||deepMode)?'\n'+DEEP_SYSTEM:'')+(feishuPure?'\n'+FEISHU_LONG_TALK_IDENTITY:''),history:lens.history,updates:j.updates,context:bareCtx,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{
      const plan=built?.plan
      if(bareMode)return
      if(plan?.compressed)recordCompression(hub.db,plan,{room:r}) // 只在真压瘦时写压缩库，状态格每轮照常刷新
@@ -740,7 +743,7 @@ async function run(type,arg,opts={}){
     // 轮次用尽先问人，不把没做完的任务直接判失败；终端/网页/飞书三条抢答通道复用提问面板。
     onMaxRounds:async({maxRounds})=>{
      // 长文模式的轮次上限就是「工具预算」：花完就该用正文收口，不该弹窗问人要不要接着翻文件。
-     if(deepMode)return {extra:0}
+     if(deepMode||feishuPure)return {extra:0}
      if(maxRounds>=200)return {extra:0}
      let res
      try{
@@ -1320,12 +1323,19 @@ s=s.trim();if(!s)return term.prompt()
  }
  if(cmd==='/feishu'){
   const parts=arg.split(/ +/).filter(Boolean),sub=parts[0]||'status',st=feishu.status()
+  if(sub==='mode'){
+   const parsed=parseFeishuModeArg(arg,feishuLongTalk)
+   if(!parsed||parsed.invalid)return show(renderFeishuMode(feishuLongTalk)+'\n用法：/feishu mode [on|off]（不带参数翻面）')
+   feishuLongTalk=parsed.on
+   try{writeFeishuLongTalk(path.join(homeDir,'feishu_long_talk.json'),feishuLongTalk)}catch{}
+   return show(renderFeishuMode(feishuLongTalk))
+  }
   if(term.ttty&&!parts[0])return openWizard('feishu')
   if(sub==='test'){const ok=await feishu.push('飞书已连上，直接发话就行喵');return show(ok?'测试消息已发出':'测试消息没发出去（检查长连接与 app 配置）')}
   if(sub==='targets'){const d=feishu.targets();return show('记住的群：'+(Object.keys(d.chats).join('、')||'无')+'\n记住的用户：'+(Object.keys(d.users).join('、')||'无'))}
-  if(sub!=='status')return show('用法：/feishu [status|test|targets]')
+  if(sub!=='status')return show('用法：/feishu [status|test|targets|mode [on|off]]')
   return show([
-   '飞书手机对话：'+(st.online?'已连上':'未连上')+'（'+st.state+'）· 纯对话模式',
+   '飞书手机对话：'+(st.online?'已连上':'未连上')+'（'+st.state+'）\n'+renderFeishuMode(feishuLongTalk),
    '手机上你发一句，加菲猫回一句原文纯文字；不报进度、不推复盘盯梢、不打包文件、不带附件。',
    `app_id ${st.appId||'未配置'} · 记住的群 ${st.chats} 个 / 用户 ${st.users} 个 · 当前会话 ${st.current||'无'}`,
    `访问权限：${accessCfg.level}（/access 修改）· 可访问范围：${ACCESS_SCOPES.find(x=>x.id===accessCfg.scope)?.label||accessCfg.scope}`,
@@ -1506,7 +1516,7 @@ s=s.trim();if(!s)return term.prompt()
  if(cmd==='/talk'||cmd==='/纯聊'){
   const q=String(arg||'').trim()
   if(!q)return show(`用法：/talk <想说的话> —— 用当前主模型（${process.env.WK_MODEL||'未设'}）不带任何工具纯聊一句。平时正常发消息默认整个工具循环全走底座 ${execModel(modelCfg)||'（未设）'}。`)
-  const meta=await runAgent({root,prompt:q,generate:ollama(()=>process.env.WK_MODEL||''),tools:[],maxRounds:1,autoCompact:false,minDeepChars:0,slashMenu:false,returnMeta:true,identity:'你是加菲猫，本轮是纯聊天（没有任何工具可用），直接用大白话回答，不要输出 JSON 或假装调用工具。'})
+  const meta=await runAgent({root,prompt:q,generate:ollama(()=>process.env.WK_MODEL||''),tools:[],noTools:true,maxRounds:1,autoCompact:false,minDeepChars:0,slashMenu:false,returnMeta:true,identity:'你是加菲猫，本轮是纯聊天（没有任何工具可用），直接用大白话回答，不要输出 JSON 或假装调用工具。'})
   return show(meta.text)
  }
  if(cmd==='/guide'||cmd==='/指导'){

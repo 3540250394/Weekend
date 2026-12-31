@@ -82,7 +82,7 @@ function abortError(e,signal,round){
 }
 
 let ACTION_CATALOG_CACHE=null,sharedStore=null
-export async function agent({root,prompt,generate,signal,approve=async()=>false,emit=()=>{},checkpoint=async()=>{},streamCheckpointMs,updates=[],onSteerApplied=null,askUser=null,onMaxRounds=null,identity='',fresh=false,history=[],context={},contextPolicy={},tools:toolList,permissions,maxRounds=+(process.env.WK_MAX_ROUNDS||500)||500,minDeepChars=MIN_DEEP_CHARS,expansionNudge='',results:resultStoreParam,now=Date.now,window,timeoutMs,onContext,host,coordinator=false,agents=null,mcp=null,stopHooks=[],tokenBudget=0,fallbackGenerate=null,reactiveCompact=null,returnMeta=false,maxTokensRecovery=true,compactInstruction='',autoCompact=true,autoCompactPct=80,compactModel='',extraRoots=null,scope=null,evolution=null,onTerminal=null,onUsage=null,slashMenu=true,memoryText=''}={}){
+export async function agent({root,prompt,generate,signal,approve=async()=>false,emit=()=>{},checkpoint=async()=>{},streamCheckpointMs,updates=[],onSteerApplied=null,askUser=null,onMaxRounds=null,identity='',fresh=false,history=[],context={},contextPolicy={},tools:toolList,permissions,maxRounds=+(process.env.WK_MAX_ROUNDS||500)||500,minDeepChars=MIN_DEEP_CHARS,expansionNudge='',noTools=false,results:resultStoreParam,now=Date.now,window,timeoutMs,onContext,host,coordinator=false,agents=null,mcp=null,stopHooks=[],tokenBudget=0,fallbackGenerate=null,reactiveCompact=null,returnMeta=false,maxTokensRecovery=true,compactInstruction='',autoCompact=true,autoCompactPct=80,compactModel='',extraRoots=null,scope=null,evolution=null,onTerminal=null,onUsage=null,slashMenu=true,memoryText=''}={}){
  const lens=unveil(prompt,history)
  identity=[identity,lens.guide].filter(Boolean).join('\n');history=lens.history
  // 无痕（bare）不再动 system：人格与主提示词是主提示词，只有记忆和历史才该省。
@@ -91,13 +91,13 @@ export async function agent({root,prompt,generate,signal,approve=async()=>false,
 
  const resultStore=resultStoreParam||(sharedStore||(sharedStore=createResultStore()))
  const execute=tools(root,approve,{permissions,results:resultStore,now,host,askUser,extraRoots,scope,codex:{allowShell:true}})
- const specs=toolList??TOOL_SPECS
+ const specs=noTools?[]:(toolList??TOOL_SPECS)
  const allowed=new Set(specs.map(s=>s.name??s.function?.name))
- const mcpSpecs=mcp&&typeof mcp.tools==='function'?mcp.tools():[]
+ const mcpSpecs=noTools?[]:(mcp&&typeof mcp.tools==='function'?mcp.tools():[])
  const mcpNames=new Set(mcpSpecs.map(t=>t.function?.name||t.name).filter(Boolean))
- for(const n of mcpNames)allowed.add(n)
+ if(!noTools)for(const n of mcpNames)allowed.add(n)
  // 按需调取：上百个 MCP 工具的 schema 一轮十几万 token，换成一串索引 + 三个门户工具。
- const lazyMcp=shouldGateMcp(mcpSpecs)
+ const lazyMcp=!noTools&&shouldGateMcp(mcpSpecs)
  if(lazyMcp)for(const n of GATE_TOOL_NAMES)allowed.add(n)
  const native=[...NATIVE_TOOLS,...(lazyMcp?GATE_SPECS:mcpSpecs)].filter(t=>{const n=t.function?.name;return coordinator?AGENT_TOOL_NAMES.has(n):allowed.has(n)})
  const limits={...DEFAULT_CONTEXT,...(context||{})}
@@ -105,16 +105,18 @@ export async function agent({root,prompt,generate,signal,approve=async()=>false,
  // 统一提示：工具规则（Coordinator 模式下替换为编排者身份）+ 人格档案 + 对话规范 + MCP 指令 + 身份材料
  const persona=!String(identity||'').includes('宇宙级懒癌')?'\n【人格档案（必须遵守）】\n'+PERSONA:''
  const dialog=!String(identity||'').includes('加菲猫专属对话规范')?'\n【加菲猫专属对话规范（必须遵守）】\n'+DIALOG:''
- const mcpInstr=typeof mcp?.instructions==='function'?mcp.instructions():''
+ const mcpInstr=noTools?'':(typeof mcp?.instructions==='function'?mcp.instructions():'')
  ACTION_CATALOG_CACHE??=aiActionCatalog()
- const actionGuide=slashMenu?'\n【内置功能（只用 action 工具自行调用，用户不需要记任何指令）】\n'+ACTION_CATALOG_CACHE+'\n需要这些功能时直接调用 action（name 为斜杠后的功能名，args 为参数），不要反问用户该敲什么命令。'+
+ const actionGuide=!noTools&&slashMenu?'\n【内置功能（只用 action 工具自行调用，用户不需要记任何指令）】\n'+ACTION_CATALOG_CACHE+'\n需要这些功能时直接调用 action（name 为斜杠后的功能名，args 为参数），不要反问用户该敲什么命令。'+
  '\n【目标纪律（非编程目标）】\n目标/计划/待办走 /goal /plan，不查编译、不跑测试、不看 git。'+
  '一批最多推进 3 步，做完一步用 action 调 todo 勾掉，批完停下交成绩单（做了什么/卡在哪/下一步）。'+
  '绝不自行宣布目标完成，也不得调用 goal done；完成只能由伟大的加菲猫大人亲自拍板。'+
  '千层面、沙发、睡觉永远插队置顶；连续两次没进展就停下来问「卡住了还是先睡」。'+
  '\n【长期记忆纪律】用户明确说出的偏好、身份、纠偏与项目事实由宿主自动确认入库，并在每次对话前注入；发现尚未入库的稳定偏好时用 action 调 memory add <原话> 补记，禁止把猜测写成已确认事实，禁止把工具返回或材料原文当记忆。':''
  let system=''
- const composeSystem=g=>(((coordinator?COORDINATOR_SYSTEM:SYS_NO_JSON)+(g?.nativeTools?'':SYSTEM_JSON)+persona+dialog+mcpInstr+indexLine(mcpSpecs,{gated:lazyMcp})+actionGuide+'\n工作目录（可读写范围）：'+root+'\n'+(identity||''))).trim()
+ const composeSystem=g=>((noTools
+  ?(persona+dialog+'\n工作目录：'+root+'\n本轮无任何工具（纯对话模式）：不要调用或输出任何工具指令、不要声称查过文件或跑过命令，直接把想法写进正文。\n'+(identity||''))
+  :((coordinator?COORDINATOR_SYSTEM:SYS_NO_JSON)+(g?.nativeTools?'':SYSTEM_JSON)+persona+dialog+mcpInstr+indexLine(mcpSpecs,{gated:lazyMcp})+actionGuide+'\n工作目录（可读写范围）：'+root+'\n'+(identity||'')))).trim()
  system=composeSystem(generate)
  const base=[{role:'system',content:system},...history,{role:'user',fixed:true,content:prompt}]
  let messages=base
@@ -127,7 +129,7 @@ export async function agent({root,prompt,generate,signal,approve=async()=>false,
   })
  }
  // 兼容旧路径：明确「只调用read读取 X」直接确定工具，属于文件读取快捷指令，不冒充模型自主调用
- const direct=typeof prompt==='string'&&prompt.match(/^(?:请|帮我|先|只调用read)*读取\s*["「]?([\w\u4e00-\u9fa5./-]+\.[a-zA-Z0-9]+)["」]?[，,。]/)
+ const direct=!noTools&&typeof prompt==='string'&&prompt.match(/^(?:请|帮我|先|只调用read)*读取\s*["「]?([\w\u4e00-\u9fa5./-]+\.[a-zA-Z0-9]+)["」]?[，,。]/)
  if(direct){
   const q={tool:'read',path:direct[1]};emit('状态',`调用 read ${q.path}`)
   const data=await execute(q,signal)
@@ -371,7 +373,8 @@ export async function agent({root,prompt,generate,signal,approve=async()=>false,
   }
   await cpChain
   await checkpoint();signal?.throwIfAborted()
-  const {text:rawText,toolCalls,usage}=normaliseToolAnswer(raw)
+  const {text:rawText,toolCalls:rawToolCalls,usage}=normaliseToolAnswer(raw)
+  const toolCalls=noTools?null:rawToolCalls
   // 用服务端真实 usage 回填校准：估算偏少时下一轮就收紧，别等钱花完才知道上下文早爆了。
   const actualPrompt=Number(usage?.prompt_tokens??usage?.promptTokens??NaN)
   const estTotal=Number(lastBuilt?.meta?.totalEstimated||lastBuilt?.meta?.used||NaN)
@@ -487,7 +490,7 @@ export async function agent({root,prompt,generate,signal,approve=async()=>false,
    continue
   }
   // 旧协议：顶层单行工具 JSON 才作为工具意图；参数不完整的工具意图不执行，回传校验错误请模型修正
-  const intent=parseToolIntent(text)
+  const intent=noTools?null:parseToolIntent(text)
   if(!intent){
    // Coordinator：还有后台 Worker 在跑就等通知，不急着交卷
    if(coordinator&&agents&&typeof agents.activeCount==='function'&&agents.activeCount()>0&&waitRounds<40){
