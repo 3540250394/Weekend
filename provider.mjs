@@ -72,7 +72,7 @@ export function ollama(model,port=process.env.WK_PORT||11434,options={}){
 // 原生工具 schema（Ollama tools 字段）；无原生能力时模型仍用严格单行 JSON 协议。
 export const NATIVE_TOOLS=[
  {type:'function',function:{name:'list',description:'列出工作区目录（最多 200 项）',parameters:{type:'object',properties:{path:{type:'string',description:'相对目录，可省略'}}}}},
- {type:'function',function:{name:'read',description:'读取工作区内的 UTF-8 文本文件（≤64 KiB），可 offset/limit 分页',parameters:{type:'object',required:['path'],properties:{path:{type:'string'},offset:{type:'integer'},limit:{type:'integer'}}}}},
+ {type:'function',function:{name:'read',description:'读取文本文件（自动识别 UTF-8/GBK/UTF-16）。≤64 KiB 可直接整读；>64 KiB 必须带 offset/limit 分页（默认每页 12000 字符，按返回的 nextOffset 翻页），最大支持 8 MiB',parameters:{type:'object',required:['path'],properties:{path:{type:'string'},offset:{type:'integer',description:'起始字符偏移，默认 0'},limit:{type:'integer',description:'本页最大字符数，默认 12000，上限 20000'}}}}},
  {type:'function',function:{name:'search',description:'在文件或目录中按字面文本搜索，返回“路径:行号: 内容”',parameters:{type:'object',required:['path','query'],properties:{path:{type:'string'},query:{type:'string'}}}}},
  {type:'function',function:{name:'write',description:'新建工作区内的 UTF-8 文件（已存在则拒绝）',parameters:{type:'object',required:['path','text'],properties:{path:{type:'string'},text:{type:'string'}}}}},
  {type:'function',function:{name:'edit',description:'精确替换唯一匹配的旧文并留下备份（需用户批准）',parameters:{type:'object',required:['path','old','new'],properties:{path:{type:'string'},old:{type:'string'},new:{type:'string'}}}}},

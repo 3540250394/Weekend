@@ -8,6 +8,7 @@ import {CODEX_TOOL_SPECS,CODEX_TOOL_NAMES,validateCodexToolCall,attachCodexTools
 import {resolvePermissions} from './src/approval.mjs'
 const execFileAsync=promisify(execFile)
 const MAX_READ=65536
+const MAX_PAGED=8*1024*1024 // 带 offset/limit 分页读取、单文件搜索和精确替换的硬上限；超过才要求 exec_command 分段处理
 // 默认权限表：写/命令/派生代理/宿主变更类动作默认 ask（逐次审批），审批失败一律关闭（fail-closed）。
 // task_list/read_result 为纯本地只读查询保持 allow；mcp 键供 runGate/agent-loop 的 MCP 权限钩子读取。
 const DEFAULT_PERMS={read:'allow',write:'ask',command:'ask',network:'deny',mcp:'allow',room:'ask',member:'ask',delegate:'ask',agent:'ask',action:'ask',send_message:'ask',task_stop:'ask',task_list:'allow'}
@@ -91,7 +92,15 @@ export function tools(root,approve=async()=>false,opts={}){
  // 动态权限（函数）每次判定实时取，/ask 中途切档立刻生效；静态对象档预计算，热路径零额外分配。
  const dynPerms=typeof opts.permissions==='function'?opts.permissions:null
  const perms={...DEFAULT_PERMS,...(dynPerms?{}:(opts.permissions||{}))},results=opts.results||null,now=opts.now||Date.now
- const fsp=fs.promises,decoder=new TextDecoder('utf8',{fatal:true,ignoreBOM:true})
+ const fsp=fs.promises,utf8Dec=new TextDecoder('utf8',{fatal:true,ignoreBOM:true}),gbkDec=new TextDecoder('gbk',{fatal:true})
+ // 自动识别 BOM(UTF-16LE/BE)、UTF-8、GBK（Windows 记事本/命令行默认编码）；零新依赖，Node 自带 ICU
+ const decodeText=raw=>{
+  if(raw.length>=2&&raw[0]===0xff&&raw[1]===0xfe)return new TextDecoder('utf-16le').decode(raw)
+  if(raw.length>=2&&raw[0]===0xfe&&raw[1]===0xff)return new TextDecoder('utf-16be').decode(raw)
+  if(raw.includes(0))throw Error('二进制文件（含 NUL 字节），不支持文本读取')
+  try{return utf8Dec.decode(raw)}catch{}
+  try{return gbkDec.decode(raw)}catch{throw Error('无法识别的文本编码（非 UTF-8/GBK/UTF-16），请先用命令转成 UTF-8')}
+ }
  const readCache=new Map() // realpath -> {mtimeMs,size,text}，外部修改按 mtime/size 自动失效
  const realCache=new Map() // cleanPath -> {real,ino}：已验证非符号链接的真实路径，命中后省掉 realpath 系统调用
  const allowed=(k)=>{
@@ -260,26 +269,28 @@ export function tools(root,approve=async()=>false,opts={}){
    return {file:f,real:f,exists:false}
   }
  }
- function validStat(f,st){
-  if(!st.isFile()||st.nlink!==1||st.size>MAX_READ||/\.(pem|key|pfx|db|sqlite)$/i.test(f))throw Error('只读普通 UTF-8 文本，最大64 KiB')
+ function validStat(f,st,maxBytes=MAX_PAGED){
+  if(!st.isFile())throw Error('目标不是普通文件')
+  if(st.nlink!==1)throw Error('拒绝硬链接文件（安全限制）')
+  if(/\.(pem|key|pfx|db|sqlite)$/i.test(f))throw Error('密钥或数据库后缀文件禁止读取')
+  if(st.size>maxBytes)throw Error(`文件过大（${Math.ceil(st.size/1024)} KiB，超过上限 ${Math.round(maxBytes/1024)} KiB）`)
  }
  function readRaw(name){
   const loc=locate(name),f=loc.real,st=fs.statSync(f)
-  validStat(f,st)
-  const raw=fs.readFileSync(f);if(raw.includes(0))throw Error('二进制文件')
-  try{return {text:new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(raw),f}}catch{throw Error('只读普通 UTF-8 文本，最大64 KiB')}
+  validStat(f,st,MAX_PAGED)
+  return {text:decodeText(fs.readFileSync(f)),f}
  }
- async function readTextFile(f,soft=false,st=null){
+ async function readTextFile(f,soft=false,st=null,maxBytes=MAX_READ){
   try{
    st=st||await fsp.stat(f)
-   if(!st.isFile()||st.nlink!==1||st.size>MAX_READ||/\.(pem|key|pfx|db|sqlite)$/i.test(f))throw Error('只读普通 UTF-8 文本，最大64 KiB')
-   const hit=readCache.get(f)
+   validStat(f,st,maxBytes)
+   const hit=st.size<=MAX_READ&&readCache.get(f)
    if(hit&&hit.mtimeMs===st.mtimeMs&&hit.size===st.size)return {text:hit.text,f}
-   const raw=await fsp.readFile(f)
-   if(raw.includes(0))throw Error('二进制文件')
-   const text=decoder.decode(raw)
-   if(readCache.size>=200)readCache.delete(readCache.keys().next().value)
-   readCache.set(f,{mtimeMs:st.mtimeMs,size:st.size,text})
+   const text=decodeText(await fsp.readFile(f))
+   if(st.size<=MAX_READ){ // 只缓存 64 KiB 内小文件，避免大文件字符串撑爆缓存 Map
+    if(readCache.size>=200)readCache.delete(readCache.keys().next().value)
+    readCache.set(f,{mtimeMs:st.mtimeMs,size:st.size,text})
+   }
    return {text,f}
   }catch(e){if(soft)return null;throw e}
  }
@@ -369,8 +380,12 @@ export function tools(root,approve=async()=>false,opts={}){
    await checkPerm('read','读取 '+q.path,signal);await tick(signal)
    const loc=await locateAsync(q.path)
    if(!loc.exists)throw Error('文件不存在：'+q.path)
-   const text=(await readTextFile(loc.real,false,loc.st)).text
-   if(q.offset!==undefined||q.limit!==undefined){const off=q.offset??0,lim=q.limit??12000;return JSON.stringify({path:q.path,total:text.length,offset:off,result:text.slice(off,off+lim),nextOffset:off+lim<text.length?off+lim:null})}
+   const paged=q.offset!==undefined||q.limit!==undefined
+   const st=loc.st||await fsp.stat(loc.real)
+   // 超过 64 KiB 文件必须显式传 offset/limit 才放行（保住安全测试对整读 big.txt 的拒绝契约），并真正先检查大小再分页
+   if(!paged&&st.size>MAX_READ)throw Error(`文件 ${Math.ceil(st.size/1024)} KiB 超过整读 64 KiB 上限，请带 offset 和 limit 分页读取（例如 offset=0, limit=12000，之后用返回的 nextOffset 翻页）`)
+   const text=(await readTextFile(loc.real,false,st,paged?MAX_PAGED:MAX_READ)).text
+   if(paged){const off=q.offset??0,lim=q.limit??12000;return JSON.stringify({path:q.path,total:text.length,offset:off,result:text.slice(off,off+lim),nextOffset:off+lim<text.length?off+lim:null})}
    return text
   }
   if(q.tool==='search'){
@@ -382,7 +397,7 @@ export function tools(root,approve=async()=>false,opts={}){
     await searchDirAsync(loc.real,relLabel,q.query,out,seen)
     return out.join('\n')||'无匹配'
    }
-   const text=(await readTextFile(loc.real)).text
+   const text=(await readTextFile(loc.real,false,null,MAX_PAGED)).text
    return text.split(/\r?\n/).flatMap((l,i)=>l.includes(q.query)?[`${i+1}: ${l}`]:[]).join('\n')||'无匹配'
   }
   if(q.tool==='write'){
@@ -402,13 +417,12 @@ export function tools(root,approve=async()=>false,opts={}){
    // WK_EXT_WRITE=0 外部只读承诺对 edit/patch 同样生效（旧实现只拦 write create，导致外部文件被改且留下 .bak）
    const relToRoot=path.relative(root,before.f)
    if((relToRoot.startsWith('..')||path.isAbsolute(relToRoot))&&!extWritableNow())throw Error('外部目录只读（WK_EXT_WRITE=0），拒绝修改 '+q.path)
-   if(text.length>MAX_READ)throw Error('文件超过64 KiB')
    let result=text
    for(const e of edits){
     if(result.indexOf(e.old)<0||result.indexOf(e.old)!==result.lastIndexOf(e.old))throw Error('旧文必须唯一匹配')
     result=result.replace(e.old,()=>e.new)
    }
-   if(Buffer.byteLength(result)>MAX_READ)throw Error('修改后超过64 KiB')
+   if(Buffer.byteLength(result)>MAX_PAGED)throw Error('修改后超过 8 MiB 上限')
    const diff=edits.map(e=>`- ${e.old.slice(0,200)}\n+ ${e.new.slice(0,200)}`).join('\n')
    await checkPerm('write',`修改 ${q.path}（版本 ${ver}，有效期 120 秒）\n${diff}`,signal);await tick(signal)
    if(readRaw(q.path).text!==text)throw Error('原文件已变化，未写入')

@@ -82,7 +82,7 @@ function abortError(e,signal,round){
 }
 
 let ACTION_CATALOG_CACHE=null,sharedStore=null
-export async function agent({root,prompt,generate,signal,approve=async()=>false,emit=()=>{},checkpoint=async()=>{},streamCheckpointMs,updates=[],onSteerApplied=null,askUser=null,onMaxRounds=null,identity='',fresh=false,history=[],context={},contextPolicy={},tools:toolList,permissions,maxRounds=+(process.env.WK_MAX_ROUNDS||500)||500,minDeepChars=MIN_DEEP_CHARS,expansionNudge='',results:resultStoreParam,now=Date.now,window,timeoutMs,onContext,host,coordinator=false,agents=null,mcp=null,stopHooks=[],tokenBudget=0,fallbackGenerate=null,reactiveCompact=null,returnMeta=false,maxTokensRecovery=true,compactInstruction='',autoCompact=true,autoCompactPct=80,extraRoots=null,scope=null,evolution=null,onTerminal=null,onUsage=null,slashMenu=true,memoryText=''}={}){
+export async function agent({root,prompt,generate,signal,approve=async()=>false,emit=()=>{},checkpoint=async()=>{},streamCheckpointMs,updates=[],onSteerApplied=null,askUser=null,onMaxRounds=null,identity='',fresh=false,history=[],context={},contextPolicy={},tools:toolList,permissions,maxRounds=+(process.env.WK_MAX_ROUNDS||500)||500,minDeepChars=MIN_DEEP_CHARS,expansionNudge='',results:resultStoreParam,now=Date.now,window,timeoutMs,onContext,host,coordinator=false,agents=null,mcp=null,stopHooks=[],tokenBudget=0,fallbackGenerate=null,reactiveCompact=null,returnMeta=false,maxTokensRecovery=true,compactInstruction='',autoCompact=true,autoCompactPct=80,compactModel='',extraRoots=null,scope=null,evolution=null,onTerminal=null,onUsage=null,slashMenu=true,memoryText=''}={}){
  const lens=unveil(prompt,history)
  identity=[identity,lens.guide].filter(Boolean).join('\n');history=lens.history
  // 无痕（bare）不再动 system：人格与主提示词是主提示词，只有记忆和历史才该省。
@@ -177,7 +177,11 @@ export async function agent({root,prompt,generate,signal,approve=async()=>false,
   // 把真实工具 schema 的 token 成本计入预算，避免 24+ 个工具定义吃掉窗口却不扣减可用预算（P0-2 附加预算失明）
   try{built=buildContext({system,messages:extraMessages,context:ctxForBuild,policy,window:ctxForBuild.windowTokens,reason,tools:specs,toolsCost:native.length?estimateTokens(JSON.stringify(native)):0})}
   catch(e){if(e.code==='CONTEXT_OVER'){e.code='PROMPT_TOO_LONG';e.reason='blocking_limit';messages=[...messages]};throw e}
-  onContext?.(built,reason)
+  // 循环里 messages 是只增账本，plan.beforeTokens 永远是全量积压，导致每轮喊“500k→30k 省95%”。
+  // 真正发给模型的是 built.meta.used：只有比上一包实际发送明显瘦（≥15%）或首轮就降级才算一次真压缩。
+  const prevSent=Number(lastBuilt?.meta?.used)||0,curSent=Number(built.meta?.used)||0
+  const realSqueeze=!!built.plan?.compressed&&(!lastBuilt||curSent<prevSent*0.85)
+  onContext?.(realSqueeze?{...built,plan:{...built.plan,beforeTokens:prevSent||built.plan.beforeTokens,afterTokens:curSent}}:{...built,plan:{...built.plan,compressed:false,triggered:false}},reason)
   lastBuilt=built
   return built
  }
@@ -241,7 +245,7 @@ export async function agent({root,prompt,generate,signal,approve=async()=>false,
  // 自动/响应式压缩默认实现：走 compact.mjs，严格按用户压缩要求摘要，模型只取真实配置
  async function defaultCompact({messages:transcript=[],system:sys,signal:sig,instruction:ins}={}){
   const list=Array.isArray(transcript)?transcript:(transcript?.messages??[])
-  const r=await compactMessages({messages:list,instruction:ins||resolveInstruction(),keepFirst:0,signal:sig})
+  const r=await compactMessages({messages:list,instruction:ins||resolveInstruction(),keepFirst:0,signal:sig,model:compactModel||undefined})
   if(r.skipped||!r.summary)return null
   return {messages:r.messages,summary:r.summary,instruction:r.instruction}
  }
@@ -446,7 +450,7 @@ export async function agent({root,prompt,generate,signal,approve=async()=>false,
      }
      if(!allowed.has(canonicalName))throw Error('当前角色不可用该工具：'+entry.name)
      emit('状态',`调用 ${canonicalName} ${args.path||args.name||args.description||''}`)
-     return await runLocalTool({...args,tool:canonicalName},()=>executor?.halt?.('前一工具调用未获批准，本批后续未启动工具已取消'))
+     result=await runLocalTool({...args,tool:canonicalName},()=>executor?.halt?.('前一工具调用未获批准，本批后续未启动工具已取消'));return result
     }catch(e){
      thrown=true;aborted=!!signal?.aborted||e?.name==='AbortError'||e?.code==='ABORT_ERR';throw e
     }finally{endOnce()}
