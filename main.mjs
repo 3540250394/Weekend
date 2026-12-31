@@ -23,7 +23,7 @@ import {resolveModel,modelListText,writeModelName,filterChatModels} from './src/
 import {loadModelConfig,saveModelConfig,setTag,tagOf,setExec,execModel,setMain,mainModel,setGroup,resolveByTag,guideMode} from './src/model-tags.mjs'
 import {priceOf,costOf,usageLine,formatCost,setPrices,dynamicPrices,fetchPricing,setGroups,groups,setActiveGroup,activeGroup,groupRatio,rawPriceOfModel,setModelGroups,groupApplies,modelGroups} from './src/model-cost.mjs'
 import {helpText,completerFor,lookup,canonical,AI_BLOCKED} from './src/registry.mjs'
-import {identityFor,BARE_SOFT_CAP,promptFor as barePrompt} from './src/bare.mjs'
+import {identityFor,BARE_SOFT_CAP,promptFor as barePrompt,leaveBare} from './src/bare.mjs'
 import {buildContext,parseCompressRule,filterRevoked,createResultStore} from './src/context.mjs'
 import {parseCompactInstruction,compactMessages,conversationTokens} from './compact.mjs'
 import {cliHub,formatHubResult,CLI_HUB_ACTIONS} from './src/cli-hub.mjs'
@@ -378,6 +378,8 @@ const feishuAssistant=createFeishuAssistant({
 // 无痕会话：人格与主提示词照旧，只把「我攒下的那些记忆」和「之前那一大坨上下文」留在门外。
 // 加菲猫还是加菲猫，只是不再每轮把整个记忆库和十三万 token 的旧账重新背一遍。
 let bareMode=false
+// 进无痕前那一刻的历史快照：直接退出时用它回滚（当草稿纸撕了），/promote 转正才留。
+let bareSnapshot=null
 function autoMemoryOff(){try{return hub.db.prepare("SELECT v FROM wk_pref WHERE k='auto_memory'").get()?.v==='off'}catch{return false}}
 function autoRemember(text,r=room){
  if(bareMode)return null
@@ -1471,13 +1473,31 @@ s=s.trim();if(!s)return term.prompt()
   const how=(arg||'').trim().toLowerCase()
   if(/^(off|no|exit|退出|关)$/i.test(how))bareMode=false
   else bareMode=!bareMode
-  // 进来先撕掉旧账：之前攒的那十三万 token 不跟着进新纸，但人格与主提示词一个字都不改。
-  if(bareMode)history.delete(scopeKey(room))
+  if(bareMode){
+   // 进来先记下旧账和快照：旧上下文不跟进来，但撕掉之前得留个回滚点。
+   bareSnapshot=history.get(scopeKey(room))||[]
+   history.delete(scopeKey(room))
+  }else{
+   const left=leaveBare({keep:false,snapshot:bareSnapshot||[],current:history.get(scopeKey(room))||[]})
+   if(left.history.length)history.set(scopeKey(room),left.history);else history.delete(scopeKey(room))
+   bareSnapshot=null
+  }
   try{term.setPrompt(promptFor(room))}catch{}
-  if(!bareMode)return show('已退出无痕：记忆注入、旧上下文与自动记记忆都回来了，接着聊。')
+  if(!bareMode)return show('已退出无痕：这张纸当草稿撕了，历史回到进无痕之前；记忆注入、自动记记忆也都回来了。\n刚才无痕里聊的那些想留下，下次进无痕就先敲 /promote 转正，或者退出前把话说完再 /promote')
   return show('已进无痕：从这一句起算新的一张纸——之前那些上下文不带过来，记忆库也不往里注、不往里写；'
    +'人格档案、主提示词、功能目录、工具全都在，加菲猫还是加菲猫。'
-   +'\n每轮上限 '+Math.round(BARE_SOFT_CAP/1000)+'k，滚到那儿自己压；再敲 /bare 退出，/bare off 也是退出')
+   +'\n每轮上限 '+Math.round(BARE_SOFT_CAP/1000)+'k · 再敲 /bare 退出（草稿撕掉）· /promote 把这段对话转正')
+ }
+ if(cmd==='/promote'||cmd==='/转正'||cmd==='/收下'||cmd==='/adopt'){
+  if(!bareMode)return show('现在本来就是正常模式，不用转正；要开新纸用 /new，要省着聊用 /bare')
+  // 转正：不 keep 就回滚，keep 就原样留下。记忆注入、64k 上限、自动记记忆一起回来。
+  const left=leaveBare({keep:true,snapshot:bareSnapshot||[],current:history.get(scopeKey(room))||[]})
+  bareMode=false;bareSnapshot=null
+  if(left.history.length)history.set(scopeKey(room),left.history)
+  try{term.setPrompt(promptFor(room))}catch{}
+  try{term.resetView?.()}catch{}
+  return show('已转正：无痕里这段对话原样留下（'+left.history.length+' 条在上下文里），记忆注入、自动记记忆、'
+   +Math.round(Number(ctxConfig.softCapTokens||64000)/1000)+'k 每轮上限都回来了。\n往后再聊就是正常模式，不需要重新说一遍。')
  }
  if(cmd==='/new'){
   history.delete(scopeKey(room));newConv(hub.db,scopeKey(room));sessions.newSession(room)
@@ -1956,7 +1976,7 @@ if(term.ttty){
 }else show(copy.title+'\n'+copy.hello)
 // 开局只留一行状态、一行记忆：细节都能用 /panel /memory /feishu 自己查，
 // 别一上来把五条功能说明书糊在脸上。
-show('  └ 面板 /panel · 长期记忆：'+memoryStats(mem).active+' 条已确认 · 自动捕获：'+(autoMemoryOff()?'关':'开')+' · 上下文上限：'+(Number(ctxConfig.softCapTokens)>0?Math.round(Number(ctxConfig.softCapTokens)/1000)+'k/轮':'按窗口')+(bareMode?' · 无痕':' · /bare 省着聊')+' · 飞书'+(feishu.config.enabled?'在线':'关'))
+show('  └ 面板 /panel · 长期记忆：'+memoryStats(mem).active+' 条已确认 · 自动捕获：'+(autoMemoryOff()?'关':'开')+' · 上下文上限：'+(Number(ctxConfig.softCapTokens)>0?Math.round(Number(ctxConfig.softCapTokens)/1000)+'k/轮':'按窗口')+(bareMode?' · 无痕 · /promote 转正':' · /bare 省着聊')+' · 飞书'+(feishu.config.enabled?'在线':'关'))
 feishuUiReady=true
 for(const l of feishuStatusQueue.splice(0))show(l,{noFeishu:true})
 // 启动恢复：只处理未完成的交接/提问/回答，已 applied 的永不重跑。

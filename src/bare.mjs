@@ -16,3 +16,10 @@ export function promptFor(room,bare=false){
  const base=(room||'私聊')+' > '
  return bare?('无痕 · '+base):base
 }
+// 离开无痕有两条路，区别就在这段对话算不算数：
+// - 直接退出（不 keep）：当草稿纸撕掉，历史回滚到进无痕之前那一份。
+// - /keep 转正：这张纸收进档案，无痕里聊的全部留下，之后按正常模式走（记忆注入、上限回 64k）。
+export function leaveBare({keep=false,snapshot=[],current=[]}={}){
+ const list=keep?current:snapshot
+ return {bare:false,history:Array.isArray(list)?list.slice():[]}
+}

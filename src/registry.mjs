@@ -60,6 +60,7 @@ export const ACTIONS=[
  {id:'doctor',cmds:['doctor'],args:'',label:'环境诊断',group:'设置',help:'/doctor 环境与依赖诊断'},
  {id:'model',cmds:['model'],args:'[list|序号|名字|--temp|tag|base|main|price|group]',label:'切换模型',group:'设置',help:'/model 列候选（带标记、标出主力与执行底座、带单价）· /model 3 或 /model claude-opus-5-5 切换，切完下一句生效、远程写回 模型.txt；只想这一次用就加 --temp，不动 模型.txt · /model main <序号|名字> 把模型设为主力（开机默认就是它，不用每次敲 /model），/model main off 取消 · /model price 看实际单价（已乘分组倍率），/model price refresh 从网关重拉单价与分组 · /model group <通道名> 设走哪条通道（如 Antigravity_Cheap，账单上那个 0.73x），同一模型换通道能差 8 倍 · /model tag <序号|名字> <标记> 给模型打标记（如 持续模式与小说），标记里写「主力」也会顺手设成主力，/model tag 看全部、尾部 off 清除 · /model base <序号|名字> 设执行底座（子代理/车道/群聊走它），/model base off 跟回主模型；标记、主力、分组与底座存在 WK_HOME/models.json'},
  {id:'bare',cmds:['bare','clean','无痕'],args:'',label:'无痕会话',group:'设置',help:'/bare 进无痕：人格档案、主提示词、工具照旧，只把「攒下的记忆」和「之前那一大坨上下文」留在门外——从这一句起算新的一张纸，记忆库不注入也不写入，每轮上限 24k，省钱但不换人设；再敲一次退出'},
+ {id:'promote',cmds:['promote','转正','收下','adopt'],args:'',label:'转正为正常会话',group:'设置',help:'/promote 在无痕里用：把刚聊的这一段原样转成正常会话——记忆注入、自动记记忆、每轮 64k 上限一起回来，说过的话不用再说一遍，敲完提示符就回到 私聊 > 。不在无痕里敲会告诉你不用转正（/keep 是群管理的老名字，别混）'},
  {id:'connect',cmds:['connect'],args:'能力ID',label:'连接能力',group:'能力',help:'/connect 能力ID 连接已启用能力'},
  {id:'disconnect',cmds:['disconnect'],args:'能力ID',label:'断开能力',group:'能力',help:'/disconnect 能力ID 断开连接'},
  {id:'call',cmds:['call'],args:'能力ID 工具 [JSON]',label:'调用工具',group:'能力',help:'/call 能力ID 工具 [JSON参数] 调用已授权工具'},
@@ -83,11 +84,11 @@ export const KEYBINDINGS=[
 const byCmd=new Map()
 for(const a of ACTIONS){for(const c of a.cmds)byCmd.set('/'+c,a)}
 // 用户在界面（/ 菜单、Tab 补全、/help）直接可见的动作：基础交互、Goal/Plan/Todo 与压缩；其余内部功能仍可由模型用 action 调。
-export const BASIC=['new','resume','branch','ask','access','goal','plan','swarm','chahua','panel','feishu','compact','settings','model','bare','quit']
+export const BASIC=['new','resume','branch','ask','access','goal','plan','swarm','chahua','panel','feishu','compact','settings','model','bare','promote','quit']
 export const PRIMARY=BASIC.map(id=>'/'+(ACTIONS.find(a=>a.id===id)?.cmds[0]||id))
 const BASIC_ACTIONS=BASIC.map(id=>ACTIONS.find(a=>a.id===id)).filter(Boolean)
 // 这些动作不能由模型自行触发：退出/新会话/切频道/启动自主任务/绕过权限审批/交互面板
-export const AI_BLOCKED=new Set(['quit','new','resume','branch','p','group','join','ask','access','stop','allow','deny','cards','work','member','help','chahua','panel','feishu','model','bare'])
+export const AI_BLOCKED=new Set(['quit','new','resume','branch','p','group','join','ask','access','stop','allow','deny','cards','work','member','help','chahua','panel','feishu','model','bare','promote'])
 export function isDevAllowed(env=process.env){return false}
 export function actionsFor({dev=false,model=true}={}){return ACTIONS.filter(a=>(!a.dev||dev)&&(!a.model||model))}
 export function basicActions({dev=false,model=true}={}){return BASIC_ACTIONS.filter(a=>(!a.model||model))}

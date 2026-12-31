@@ -300,6 +300,25 @@ test('无痕：agent 的 system 不再被砍成一句话，identity 只负责拼
  }finally{rmSync(dir,{recursive:true,force:true})}
 })
 
+test('转正：/promote 在终端菜单里；转正留话，直接退出回滚',async()=>{
+ const {BASIC,PRIMARY,AI_BLOCKED,lookup}=await import('./src/registry.mjs')
+ const {leaveBare}=await import('./src/bare.mjs')
+ assert.ok(BASIC.includes('promote'),'/ 菜单与补全得看得见')
+ assert.ok(PRIMARY.includes('/promote'))
+ assert.ok(AI_BLOCKED.has('promote'),'转不转正人说了算，模型不许自己转')
+ assert.equal(lookup('/promote').id,'promote')
+ assert.equal(lookup('/转正').id,'promote')
+ assert.equal(lookup('/收下').id,'promote')
+ assert.equal(lookup('/adopt').id,'promote')
+ assert.equal(lookup('/keep').id,'member','/keep 是群管理的老名字，不许被这条抢走')
+ const snap=[{role:'user',content:'进无痕之前说的话'}]
+ const cur=[...snap,{role:'user',content:'无痕里说的话'}]
+ assert.deepEqual(leaveBare({keep:true,snapshot:snap,current:cur}).history,cur,'转正必须把无痕里聊的一字不落留下')
+ assert.deepEqual(leaveBare({keep:false,snapshot:snap,current:cur}).history,snap,'不转正就直接退：回到进无痕之前')
+ assert.equal(leaveBare({keep:false,snapshot:snap,current:cur}).bare,false)
+ assert.deepEqual(leaveBare({keep:true,snapshot:[],current:[]}).history,[])
+})
+
 test('界面：/bare 得在 / 菜单、Tab 补全、help 里都看得见，模型不许自己切',async()=>{
  const {BASIC,PRIMARY,AI_BLOCKED,ACTIONS}=await import('./src/registry.mjs')
  assert.ok(BASIC.includes('bare'),'BASIC 决定 / 菜单与补全，漏了就等于这功能不存在')
