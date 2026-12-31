@@ -95,16 +95,32 @@ export function basicActions({dev=false,model=true}={}){return BASIC_ACTIONS.fil
 export function lookup(token){return byCmd.get(String(token||'').toLowerCase())??null}
 export function canonical(cmd){const a=byCmd.get(String(cmd||'').toLowerCase());return a?'/'+a.cmds[0]:cmd}
 export function aliases(){return Object.fromEntries(ACTIONS.flatMap(a=>a.cmds.slice(1).map(c=>['/'+c,'/'+a.cmds[0]])))}
-export function helpText({dev=false,model=true,colored=false,cols=96}={}){
- const list=basicActions({dev,model})
+export function helpText({dev=false,model=true,colored=false,cols=96,all=false}={}){
+ const full=actionsFor({dev,model})
+ // 默认给精选那张表（首屏别糊成一张目录）；all=true 才把「只写了代码、界面上看不见」的那些也铺出来。
+ const list=all?full:basicActions({dev,model})
  // 菜单体是 ```text 对齐表，不再是一串 Markdown 项目符号：终端里列对齐、扫一眼就能点。
  // 每条只占一行（名字 + 短标签），想看细节就打那条命令本身，出单条卡片。
  const card=commandGrid(list,{cols})
  const foot=[]
  foot.push('想看某条细节，直接打那条命令，比如 /swarm —— 会给一张卡片，写清用法和代价。')
+ // 这一行是补上了以前那个坑：群管理、派活、调试那些命令一直都在，只是没进精选表，
+ // 结果人能敲、界面上看不见，全靠记忆。现在把正名直接铺出来，看得见才叫「在界面上」。
+ const other=full.filter(a=>!list.includes(a))
+ if(other.length)foot.push('其余命令（正名在这儿，细节打 /help all，别名敲 / 再 Tab 也补得出来）：'+other.map(a=>'/'+a.cmds[0]).join(' '))
  foot.push('自然语言同样可用：「目标：…」「计划：…」「压缩时保留…」，拍板说「够了」，推进说「继续」。其余内部功能直接跟加菲猫说，它会用 action 工具调用。')
  // 别名不再各占一行：菜单、补全、帮助里只留正名，老名字照旧能敲。
- foot.push('老名字照旧能用，不再单独占一行：/steer = /chahua · /fankui = /panel · /yasuo = /compact · /todo = /plan · /context = /settings · /actions = /help · /backup 与 /restore = /config backup|restore')
+ if(all){
+  // 全量表里一条动作只占一格（正名），可用户记忆里的往往是别名——/keep 就是这么被漏掉的。
+  // 所以全量视图额外铺一张「正名 ← 别名」索引，谁跟谁是一家一眼能对上。
+  foot.push('别名索引（敲哪个都行，表里只列了正名）：')
+  for(const a of full){
+   if(a.cmds.length<2)continue
+   foot.push(`/${a.cmds[0]} ← ${a.cmds.slice(1).map(c=>'/'+c).join(' · ')}（${a.label}）`)
+  }
+ }else{
+  foot.push('老名字照旧能用，不再单独占一行：/steer = /chahua · /fankui = /panel · /yasuo = /compact · /todo = /plan · /context = /settings · /actions = /help · /backup 与 /restore = /config backup|restore')
+ }
  foot.push('键位：'+KEYBINDINGS.map(k=>`${k.key} ${k.label}`).join(' · '))
  const tail=foot.flatMap(s=>wrap(s,Math.max(20,cols-2)).map((l,i)=>i?'  '+l:'  '+l))
  return ['```text',...card,'',...tail,'```'].join('\n')
@@ -120,9 +136,10 @@ export function aiActionCatalog({dev=false,model=true}={}){
  }
  return [...byGroup].map(([g,items])=>`【${g}】`+items.join(' · ')).join('\n')
 }
-// Tab 补全候选：只补全基础交互与设置；其余命令仍可手输但不提示。
+// Tab 补全候选：以前只补精选表，于是 /keep、/helper 这些「能敲但补不出来」的命令全靠背。
+// 现在按「用户真的能敲的一切」补（dev 专属除外），敲 /ke 就能看见 /keep。
 export function completerFor({dev=false,model=true}={}){
- const tokens=basicActions({dev,model}).flatMap(a=>a.cmds.map(c=>'/'+c))
+ const tokens=actionsFor({dev,model}).flatMap(a=>a.cmds.map(c=>'/'+c))
  return s=>{
   if(!s.startsWith('/')||s.includes(' '))return [[],s]
   const q=s.toLowerCase(),hits=[...new Set(tokens)].filter(t=>t.startsWith(q)).sort((a,b)=>a.length-b.length||a.localeCompare(b))

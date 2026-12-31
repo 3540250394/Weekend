@@ -1,7 +1,9 @@
 # Weekend
 
-**v1.3.8** · 一个跑在自己电脑上的 AI Agent 运行时，加一套给小说、漫画用的创作工作台。
+**v1.3.9** · 一个跑在自己电脑上的 AI Agent 运行时，加一套给小说、漫画用的创作工作台。
 
+> 1.3.9 更新：一批命令以前「能敲但界面看不见」。`/help` 的精选表后面现在把剩下的正名整段铺出来（`/helper`、`/memory`、`/modes`、`/files`、`/tasks`…），细节去哪儿看写在旁边；`/help all` 铺全量表并带**别名索引**（`/helper ← /keep · /room · /invite…`），靠记忆才想得起来的别名一条都不用背；Tab 补全从「只补精选表」放开到「能敲的一切」，敲 `/ke` 就出 `/keep`，敲 `/mo` 给 `/mode`、`/model`、`/modes` 三个。详见「1.3.9 更新了什么」。
+>
 > 1.3.8 更新：无痕里聊到一半发现「这段得留着」，不用重说一遍。`/promote`（别名 `/转正`、`/收下`、`/adopt`）把当前这段对话原样转成正常会话——记忆注入、自动记记忆、每轮 64k 上限一起回来，提示符从 `无痕 · 私聊 >` 变回 `私聊 >`。反过来，直接 `/bare` 退出现在是「草稿撕掉、回到进无痕之前」：进无痕那一刻会存一份历史快照，专为回滚留着。`/promote` 在 `/` 菜单、Tab 补全、`/help` 三处都看得见，也在 `AI_BLOCKED` 里（转不转正人说了算）。详见「1.3.8 更新了什么」。
 >
 > 1.3.7 更新：把 1.3.6 的无痕改对了。上一版砍过头——人格档案、主提示词、功能目录全被摘掉，`/bare` 一开就换了个人，这不对。现在的边界只有一条：**人格与主提示词照旧，只把「攒下的长期记忆」和「之前那一大坨上下文」留在门外**。进无痕时清掉旧上下文（之前攒的十三万 token 不跟进来），记忆库不注入也不写入，自动记记忆暂停；工具全在、持续模式照跑，每轮上限 24k。人格与闸门这两件以前混在一段拼装里、谁都看不出砍了什么，现在单独拆成 `src/bare.mjs`，配 23 条断言盯住「人设不许动、记忆必须掉」。详见「1.3.7 更新了什么」。
@@ -27,6 +29,14 @@
 Weekend 的主体是一个终端里的 Agent 循环：它把对话、工具调用、上下文分层、持久记忆、多角色委派这几件事拆成独立模块，用 Node 原生能力（`node:sqlite`、`node:test`）跑，不依赖外部框架。旁边挂着两块实验性的东西——「一拍」小说编辑部（Python，本地网页 + MCP 工具集）和「编程画布」（浏览器里的节点式编程/可视化编辑器）。三块共用同一个模型接入配置。
 
 这个仓库是**可运行的骨架**：代码、前端页面、测试全在，个人使用过程中产生的会话库、记忆库、书稿、建模素材、个人提示词原稿都不在仓库里，需要你自己配置后从零跑起来。
+
+## 1.3.9 更新了什么
+
+- **`/help` 不再藏命令**。以前精选表只有 17 条，`/helper`、`/keep`、`/memory`、`/modes`、`/files`、`/tasks` 这些「能敲、但菜单里没有」的命令全靠记忆。现在精选表后面多一段「其余命令（正名在这儿，细节打 /help all，别名敲 / 再 Tab 也补得出来）」，把剩下的正名整段铺出来——`/read /who /details /skin /answer /pause /go /stop /p /group /to /handoff /work /inspect /filter /correct /reply /give /fork /back /unfinished /page /next /help /tasks /rooms /contacts /files /memory /abilities /config /attach /preview /remove /send /artifacts /scene /modes /goal-mod /trace /cli /doctor /connect /disconnect /call /skill /adapt /cards /allow /deny /helper`。敲得到却看不见，等于没有。
+- **`/help all`：全量表 + 别名索引**。一条动作只占一格（正名），可人记住的往往是别名。所以全量视图末尾多一张索引：`/helper ← /keep · /room · /invite · /leave · /join · /mode · /relay · /team · /discuss · /style · /inbox`、`/promote ← /转正 · /收下 · /adopt`、`/bare ← /clean · /无痕`、`/config ← /backup · /restore`……`/keep` 就是这么找回来的。
+- **Tab 补全放开**。以前补全候选只取精选表，所以 `/keep`、`/helper`、`/modes` 这些「能敲」的命令补不出来。现在按「用户真的能敲的一切」补（dev 专属除外）：敲 `/ke` 出 `/keep`，敲 `/mo` 一次给 `/mode`、`/model`、`/modes`。`/` 四格菜单仍然只放精选，别让首屏糊成目录。
+- **顺手修了一条写死的旧断言**：`model-switch.test.mjs` 里断言 `completer('/mo')` 只能等于 `['/model']`，补全放开后必然多出 `/mode`、`/modes`——改成「必须包含 `/model` 与 `/modes`」。
+- **压测 155 条一次过**，新增「精选表不许藏命令」一条，钉三件事：精简表后面必须有「其余命令」段、`/helper`/`/memory`/`/modes` 必须在里面、`/help all` 必须带别名索引且 `/helper ← … /keep` 对得上号。
 
 ## 1.3.8 更新了什么
 

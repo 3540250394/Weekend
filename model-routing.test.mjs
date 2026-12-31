@@ -300,6 +300,26 @@ test('无痕：agent 的 system 不再被砍成一句话，identity 只负责拼
  }finally{rmSync(dir,{recursive:true,force:true})}
 })
 
+test('帮助：精选表不许藏命令——/help all 铺全量带别名索引，Tab 补全不漏 /keep',async()=>{
+ const {helpText,completerFor}=await import('./src/registry.mjs')
+ const brief=helpText({cols:96})
+ const all=helpText({cols:96,all:true})
+ assert.equal(/\/keep\b/.test(brief),false,'首屏还是精简那张表（/keep 是别名，只进 all）')
+ assert.match(brief,/其余命令/,'精简表后面得把剩下的正名铺出来，不能敲得到却看不见')
+ assert.match(brief,/\/helper/,'群管理那条正名得出现在界面里')
+ assert.match(brief,/\/memory/,'记忆那条也得在')
+ assert.match(brief,/\/modes/,'持续模式那条也得在')
+ assert.match(all,/\/keep\b/,'/keep 这种「只写了代码」的命令必须在界面里找得到')
+ assert.match(all,/\/helper ← [^\n]*\/keep/,'正名 ← 别名 得对得上号')
+ assert.match(all,/\/promote ← [^\n]*\/转正/)
+ const c=completerFor({})
+ assert.ok(c('/ke')[0].includes('/keep'),'Tab 敲 /ke 得补出 /keep')
+ assert.ok(c('/he')[0].includes('/helper'))
+ assert.ok(c('/pro')[0].includes('/promote'))
+ assert.ok(c('/pro')[0].includes('/promote'),'同一前缀多个候选时也得在')
+ assert.equal(c('你好')[0].length,0,'不是斜杠开头就不补')
+})
+
 test('转正：/promote 在终端菜单里；转正留话，直接退出回滚',async()=>{
  const {BASIC,PRIMARY,AI_BLOCKED,lookup}=await import('./src/registry.mjs')
  const {leaveBare}=await import('./src/bare.mjs')

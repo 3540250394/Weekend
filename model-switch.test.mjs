@@ -102,7 +102,11 @@ test('模型选择进了终端界面：/ 菜单、Tab 补全、/help 都有 /mod
  assert.ok(reg.BASIC.includes('model'),'BASIC 里得有 model，否则菜单/补全/help 都看不见')
  assert.ok(Object.hasOwn(reg.pickerCommands({model:true}),'model'))
  const completer=reg.completerFor({model:true})
- assert.deepEqual(completer('/mo')[0],['/model'])
+ // 补全已放开到「能敲的一切」，所以 /mo 会同时给 /mode、/model、/modes —— 这比以前只补 /model 好：
+ // 以前 /modes、/mode 这些能敲但补不出来，全靠背。
+ const cands=completer('/mo')[0]
+ assert.ok(cands.includes('/model'),'补全里必须有 /model：'+cands)
+ assert.ok(cands.includes('/modes'),'顺手也得补出 /modes：'+cands)
  assert.ok(reg.helpText({model:true}).includes('/model'))
  assert.ok(reg.AI_BLOCKED.has('model'),'切模型是人拍板的事，别让模型自己换脑')
  assert.equal(reg.lookup('/model')?.id,'model')

@@ -165,7 +165,7 @@ if(!sessions.count())sessions.seedFromPosts(SESSION)
 sessions.beginRun() // 每次启动开新会话；旧会话留在 /resume 列表里可选
 const goals=createGoalFlow(hub.db);goals.sessionStart() // 目标状态留库，重启一律 disarmed
 const ROSTER={'私聊':['你','加菲猫','系统']}
-const help=()=>helpText({model:!!process.env.WK_MODEL,cols:term?.cols||96})
+const help=(opts={})=>helpText({model:!!process.env.WK_MODEL,cols:term?.cols||96,all:!!opts.all})
 // 皮肤记在 home 里：/skin 换过之后下次开机还是那身
 try{const sk=JSON.parse(readFileSync(path.join(homeDir,'skin.json'),'utf8')).skin;if(sk)process.env.WK_SKIN=sk}catch{}
 const term=new Terminal({input:process.stdin,output:process.stdout,prompt:'私聊 > ',completer:completerFor({model:!!process.env.WK_MODEL})})
@@ -1871,6 +1871,7 @@ s=s.trim();if(!s)return term.prompt()
   userPost(room,name,arg,{kind:'interrupt'})
   return show('已收到，交给'+name)
  }
+ if(/^\/help\s+(all|full|全部|全部命令)$/i.test(s))return show(help({all:true}))
  if(s==='/'||s==='/help')return show(help())
  if(s.startsWith('/'))return show('未知命令，输入 / 查看可用功能')
  if(/^(你会什么|你会做什么|你能做什么|你有什么本事)/.test(s))return dispatch('/abilities')
