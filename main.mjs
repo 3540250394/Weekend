@@ -92,11 +92,23 @@ let lastUsageRound=-1
 // 有的通道流式压根不吐 usage（gemini-4-hydrogen 实测每帧都是 null）：这不是程序坏了，
 // 但也不能悄悄当没发生——每个模型只说一次，免得知情权变成刷屏。
 const noUsageWarned=new Set()
-function reportUsage({model,usage,round}={}){
+// 上一轮的钱花在哪：账单贵的时候不该只能干瞪眼，得能拆开看。
+// 只记事实（字符数、token 数、单价算出来的钱），不解释、不美化。
+let lastCost=null
+const approxTok=chars=>Math.round(Number(chars||0)/3.2)
+function partsLine(parts={}){
+ const bits=[]
+ if(parts.system>0)bits.push('系统提示词 '+approxTok(parts.system))
+ if(parts.tools>0)bits.push('工具清单 '+approxTok(parts.tools))
+ if(parts.messages>0)bits.push('历史与这句 '+approxTok(parts.messages)+(parts.turns?`（${parts.turns} 条）`:''))
+ return bits.join(' · ')
+}
+function reportUsage({model,usage,round,parts}={}){
  const slot=round??-1
  if(slot===lastUsageRound)return
  lastUsageRound=slot
  const pin=Number(usage?.prompt_tokens??usage?.promptTokens??usage?.prompt_tokens_total)
+ const pout=usage?.completion_tokens??usage?.outputTokens
  if(!Number.isFinite(pin)||pin<=0){
   const name=String(model||process.env.WK_MODEL||'')
   if(name&&!noUsageWarned.has(name)){
@@ -106,9 +118,11 @@ function reportUsage({model,usage,round}={}){
   return
  }
  const limit=+(process.env.WK_COST_WARN_TOKENS||120000)||120000
- const cost=costOf(model,pin,usage?.completion_tokens??usage?.outputTokens)
+ const cost=costOf(model,pin,pout)
+ lastCost={model:model||process.env.WK_MODEL||'',pin,pout,cost,parts:parts||null,at:Date.now()}
  if(pin<limit&&!(cost!=null&&cost>=0.05))return
- show('  └ 本轮花费：'+usageLine(model,pin,usage?.completion_tokens??usage?.outputTokens))
+ show('  └ 本轮花费：'+usageLine(model,pin,pout))
+ if(parts&&(parts.system||parts.tools||parts.messages))show('     ├ 入场费：'+partsLine(parts)+' token（按字符÷3.2 估）')
 }
 // 访问权限：默认完全控制；本地终端永远有完全控制，外部入口按等级/名单收紧。
 const ACCESS_FILE=path.join(homeDir,'access.json')
@@ -1354,6 +1368,23 @@ s=s.trim();if(!s)return term.prompt()
   if(['done','doing','todo','del'].includes(b)){goals.toggle(room,a,b);return show(goals.render(room))}
   if(['done','doing','todo','del'].includes(a)){goals.toggle(room,b||a,a);return show(goals.render(room))}
   return show('用法：/plan 1 done · /plan 1 doing · /plan 1 del')
+ }
+  if(cmd==='/cost'||cmd==='/花费'||cmd==='/账单'){
+  if(!lastCost)return show('还没花出去钱：这一轮还没发过请求，或者这条通道压根不回 token 用量。\n跑一句再看；或先 /model 换成会报用量的模型。')
+  const c=lastCost
+  const perM=c.pin?((c.cost!=null?c.cost/c.pin*1e6:null)):null
+  const money=c.cost!=null?` · 约 $${c.cost.toFixed(6)}${perM?`（折 $${perM.toFixed(2)}/百万）`:''}`:' ·（这条模型没单价，只报 token）'
+  const lines=[`上一轮：${c.model||'（未知模型）'} · 输入 ${c.pin.toLocaleString()} token · 输出 ${Number(c.pout||0).toLocaleString()} token`+money]
+  if(c.parts&&(c.parts.system||c.parts.tools||c.parts.messages)){
+   lines.push('入场费拆账：'+partsLine(c.parts)+' token（字符÷3.2 估，实际以账单为准）')
+   const total=approxTok(c.parts.system)+approxTok(c.parts.tools)+approxTok(c.parts.messages)
+   const gap=total?Math.round(c.pin-total):0
+   if(gap>0)lines.push(`账单比拆账多 ${gap.toLocaleString()} token：多出来的通常是记忆注入（/bare 可关）、通道侧的固定开销，以及工具调用往返的结果`)
+  }else{
+   lines.push('这一轮没记下拆账（老会话，或压缩后重放的老轮次），下一轮开始就有')
+  }
+  lines.push('想立刻降下来：/bare 关记忆注入 · /model 换便宜底座（/model price 看折后单价）')
+  return show(lines.join('\n'))
  }
  if(cmd==='/model'){
   // 换模型：只改 process.env.WK_MODEL。provider 里的 generate 每发一次请求都现读 env，

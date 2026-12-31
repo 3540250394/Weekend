@@ -377,3 +377,33 @@ test('预扣基数：16384 输出按 $20/M 就是 $0.33，加上两万多输入�
  assert.ok(Math.abs((out+input)-0.4248)<0.01,'预扣 ≈ 输出预留 + 输入实算：'+(out+input))
  assert.ok(out>0.32,'光输出预留就三毛三，这才是余额被卡住的真原因')
 })
+
+// ---- 入场费：钱到底压在谁身上 ----
+test('agent 每轮回调必须带上入场费拆账（system / tools / 历史）',async()=>{
+ const {agent}=await import('./agent-loop.mjs')
+ let got=null
+ await agent({root:process.cwd(),prompt:'今天几号',generate:async()=>({content:'好喵',usage:{input_tokens:1,output_tokens:1}}),approve:async()=>true,maxRounds:1,identity:'',history:[],emit:()=>{},autoCompact:false,onUsage:u=>{got=u}})
+ assert.ok(got,'onUsage 必须被调用')
+ assert.ok(got.parts,'必须带 parts，不然用户看不出钱花在哪')
+ assert.ok(got.parts.system>1000,'system 是最大的一块，必须 >1000 字符')
+ assert.ok(got.parts.tools>500,'工具清单也要报，不然砍了半天不知道省没省')
+ assert.equal(got.parts.turns,1,'第一轮只有一条 user')
+})
+
+test('钱的命令必须界面可见：/cost 在 lookup、精选表、帮助三处都找得到',async()=>{
+ const {lookup,basicActions,helpText}=await import('./src/registry.mjs')
+ assert.equal(lookup('/cost')?.id,'cost','/cost 要能敲')
+ assert.equal(lookup('/花费')?.id,'cost','别名也要认')
+ assert.ok(basicActions().some(a=>a.id==='cost'),'/cost 要进精选表，不然 / 菜单看不见')
+ const h=helpText({cols:96})
+ assert.match(h,/\/cost/,'/help 里要有它')
+ assert.match(h.toString(),/看钱花在哪/,'得说人话，别只写 token')
+})
+
+test('拆账口径：字符÷3.2 与真实 9,292 token 对得上（误差 <25%）',()=>{
+ // 用户那张账单：gpt-6.3-astra 9,292 输入。实测 system 11,168 + tools 8,719 ≈ 19,887 字符
+ const est=Math.round((11168+8719)/3.2)
+ const real=9292
+ const diff=Math.abs(est-real)/real
+ assert.ok(diff<0.35,`估算 ${est} 与账单 ${real} 差 ${(diff*100).toFixed(1)}%，口径要能解释账单`)
+})

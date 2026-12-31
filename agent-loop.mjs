@@ -274,7 +274,10 @@ export async function agent({root,prompt,generate,signal,approve,emit=()=>{},che
   try{
    raw=await gen([{role:'system',content:built.system},...built.messages],signal,onDelta,{tools:native.length?native:undefined,meta:true,onEvent:onStreamEvent,...(maxTokensOverride?{maxOutputTokens:maxTokensOverride}:{})})
    // 用量回调：让上层当场算钱。只读不改，异常吞掉，绝不因为记账打断主流程。
-   if(onUsage)try{onUsage({model:raw?.model||gen?.model,usage:raw?.usage,round})}catch{}
+   // 入场费拆账：system / 工具清单 / 历史，各占多少字符。只报事实不猜数——账单贵的时候得能一眼看出钱压在谁身上。
+    const charsOf=list=>{let n=0;for(const m of list)n+=typeof m?.content==='string'?m.content.length:JSON.stringify(m?.content??'').length;return n}
+    const payloadParts={system:(built.system||'').length,tools:native.length?JSON.stringify(native).length:0,messages:charsOf(built.messages||[]),turns:(built.messages||[]).length}
+    if(onUsage)try{onUsage({model:raw?.model||gen?.model,usage:raw?.usage,round,parts:payloadParts})}catch{}
   }catch(e){
    if(signal?.aborted)throw abortError(e,signal,round)||e
    const code=e?.code,msg=String(e?.message||'')
