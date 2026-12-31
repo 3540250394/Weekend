@@ -390,9 +390,9 @@ let bareMode=false
 // 长文深聊：工具压到只读几个、轮次给个小预算，剩下全用来写正文。和 /bare 互不干扰，
 // 一个管「带不带旧账」，一个管「这局是写文章还是干活」。
 let deepMode=false
-// 指导派活（手动开关，独立于模型标签）：开启后当前对话主模型只定方向/只读审查，
-// 跑命令/改文件全派给执行底座（欧迪子代理），要求已配执行底座，落盘到 data/guide_mode.json。
-let guideChat=(()=>{try{return JSON.parse(readFileSync(path.join(homeDir,'guide_mode.json'),'utf8')).on===true}catch{return false}})()
+// 底座接管主循环（默认开，代码硬路由不靠提示词）：只要配了执行底座（/model base），
+// 主对话整个 agent 工具循环（含只读工具与最终总结）的 generate 直接绑底座模型；主模型只用于 /talk 纯聊天。
+let guideChat=(()=>{try{const j=JSON.parse(readFileSync(path.join(homeDir,'guide_mode.json'),'utf8'));return j.on!==false}catch{return true}})()
 // 进无痕前那一刻的历史快照：直接退出时用它回滚（当草稿纸撕了），/promote 转正才留。
 let bareSnapshot=null
 // 长期记忆已彻底切换为腾讯 Hy-Memory 官方 SDK（src/hy-memory.mjs 驱动本地 Python server + 本地 30B 写入模型）。
@@ -726,7 +726,7 @@ async function run(type,arg,opts={}){
    const localPol={...ctxConfig,rules:rulesFor(hub.db,r),layers:{...roomLayers(hub.db,r),...ctxConfig.layers}}
    const lens=unveil(arg,prior,r==='私聊'?path.join(homeDir,'reflection'):null)
    if(!bareMode&&hyBridge.cfg.enabled)await prefetchMemory(r,arg)
-   await readyMcp;const guiding=(guideChat||guideMode(process.env.WK_MODEL,modelCfg))&&!!execModel(modelCfg);const bareCtx=bareMode?{...localPol,softCapTokens:BARE_SOFT_CAP}:localPol;const deepTools=deepMode?filterDeepTools(TOOL_SPECS):null;const meta=await runAgent({root,prompt:arg,returnMeta:true,memoryText:bareMode?'':recall(r),evolution:mainEvolution,generate:ollama(()=>process.env.WK_MODEL||''),compactModel:execModel(modelCfg)||'',tools:deepTools??(guiding?filterGuideTools(TOOL_SPECS):undefined),permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,scope:()=>accessCfg.scope,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:deepMode?DEEP_MAX_ROUNDS:(+(process.env.WK_MAX_ROUNDS||500)||500),minDeepChars:deepMode?DEEP_MIN_CHARS:undefined,expansionNudge:deepMode?DEEP_EXPANSION_NUDGE:'',identity:identityFor({bare:bareMode,profile:r==='私聊'?person.profile():'你是加菲猫，群聊助理。',memory:'',guide:guiding?GUIDE_SYSTEM:''})+(deepMode?'\n'+DEEP_SYSTEM:''),history:lens.history,updates:j.updates,context:bareCtx,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{
+   await readyMcp;const useBaseLoop=guideChat&&!!execModel(modelCfg);const guiding=!useBaseLoop&&guideMode(process.env.WK_MODEL,modelCfg)&&!!execModel(modelCfg);const bareCtx=bareMode?{...localPol,softCapTokens:BARE_SOFT_CAP}:localPol;const deepTools=deepMode?filterDeepTools(TOOL_SPECS):null;const meta=await runAgent({root,prompt:arg,returnMeta:true,memoryText:bareMode?'':recall(r),evolution:mainEvolution,generate:useBaseLoop?ollama(()=>execModel(modelCfg)):ollama(()=>process.env.WK_MODEL||''),compactModel:execModel(modelCfg)||'',tools:deepTools??(guiding?filterGuideTools(TOOL_SPECS):undefined),permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,scope:()=>accessCfg.scope,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:deepMode?DEEP_MAX_ROUNDS:(+(process.env.WK_MAX_ROUNDS||500)||500),minDeepChars:deepMode?DEEP_MIN_CHARS:undefined,expansionNudge:deepMode?DEEP_EXPANSION_NUDGE:'',identity:identityFor({bare:bareMode,profile:r==='私聊'?person.profile():'你是加菲猫，群聊助理。',memory:'',guide:guiding?GUIDE_SYSTEM:''})+(deepMode?'\n'+DEEP_SYSTEM:''),history:lens.history,updates:j.updates,context:bareCtx,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{
      const plan=built?.plan
      if(bareMode)return
      if(plan?.compressed)recordCompression(hub.db,plan,{room:r}) // 只在真压瘦时写压缩库，状态格每轮照常刷新
@@ -1503,15 +1503,21 @@ s=s.trim();if(!s)return term.prompt()
   }
   return switchModelTo(next,{persist:!temp})
  }
+ if(cmd==='/talk'||cmd==='/纯聊'){
+  const q=String(arg||'').trim()
+  if(!q)return show(`用法：/talk <想说的话> —— 用当前主模型（${process.env.WK_MODEL||'未设'}）不带任何工具纯聊一句。平时正常发消息默认整个工具循环全走底座 ${execModel(modelCfg)||'（未设）'}。`)
+  const meta=await runAgent({root,prompt:q,generate:ollama(()=>process.env.WK_MODEL||''),tools:[],maxRounds:1,autoCompact:false,minDeepChars:0,slashMenu:false,returnMeta:true,identity:'你是加菲猫，本轮是纯聊天（没有任何工具可用），直接用大白话回答，不要输出 JSON 或假装调用工具。'})
+  return show(meta.text)
+ }
  if(cmd==='/guide'||cmd==='/指导'){
   const next=parseModeArg(arg,guideChat).on
-  if(next&&!execModel(modelCfg))return show('还没设执行底座，开不了指导派活（不设底座子代理也会跟回主模型烧钱）。先敲 /model base <序号或名字> 设个便宜底座（如 deepseek-v4.1-flash-1214），再敲 /guide on。')
+  if(next&&!execModel(modelCfg))return show('还没设执行底座，开不了底座接管（不设底座整个循环还是主模型跑）。先敲 /model base <序号或名字> 设个便宜底座（如 deepseek-v4.1-flash-1214），再敲 /guide on。')
   guideChat=next
   try{writeFileSync(path.join(homeDir,'guide_mode.json'),JSON.stringify({on:guideChat}),'utf8')}catch{}
   try{term.setPrompt(promptFor(room))}catch{}
   return show(guideChat
-   ?`已开指导派活：${process.env.WK_MODEL||'主模型'} 只管定方向、只读审查和拍板；跑命令、改文件、装依赖全部派给执行底座 ${execModel(modelCfg)}（欧迪子代理）干，上下文压缩摘要也走底座，不再拿贵模型写摘要。敲 /guide off 恢复主模型自己动手。`
-   :'已关指导派活：主模型恢复自己动手跑命令和改文件，压缩摘要仍优先走已配的执行底座。')
+   ?`已开底座硬接管：接下来主对话里所有带工具的循环请求（含读文件、搜索、跑命令、最终总结）在代码里硬绑底座 ${execModel(modelCfg)}，主模型 ${process.env.WK_MODEL||'（未设）'} 一个 act 请求都不会发。想让主模型动嘴纯聊就敲 /talk <内容>，或 /guide off 切回主模型跑循环。`
+   :`已关底座接管：主循环改回由 ${process.env.WK_MODEL||'主模型'} 自己跑（按主模型单价计费）。敲 /guide on 可立刻切回底座 ${execModel(modelCfg)||''}。`)
  }
  if(DEEP_ALIASES.includes(cmd)){
   // 三个动作都要能一句话到位：/deep 翻面、/deep on 硬开、/deep off 硬关。
@@ -2065,7 +2071,7 @@ term.start()
 if(term.ttty){
  term.home()
  const dir=root.length<24?root:(root.slice(0,2)+'…'+Array.from(root).slice(-Math.min(20,Math.floor(term.cols/2)-4)).join(''))
- const mode=process.env.WK_MODEL?`${bareMode?'无痕 · ':''}${deepMode?'长文 · ':''}加菲猫 · ${process.env.WK_REMOTE?'远程模型':'本地模型'}${!bareMode&&(guideChat||guideMode(process.env.WK_MODEL,modelCfg))&&execModel(modelCfg)?' · 指导派活→'+execModel(modelCfg):''}`:'加菲猫 · 本地记录'
+ const mode=process.env.WK_MODEL?`${bareMode?'无痕 · ':''}${deepMode?'长文 · ':''}加菲猫 · ${process.env.WK_REMOTE?'远程模型':'本地模型'}${!bareMode&&guideChat&&execModel(modelCfg)?' · 底座循环→'+execModel(modelCfg):''}`:'加菲猫 · 本地记录'
  term.printLines(welcome(term.ink,term.cols,dir,mode,{model:process.env.WK_MODEL?(process.env.WK_MODEL+(tagOf(modelCfg,process.env.WK_MODEL)?`「${tagOf(modelCfg,process.env.WK_MODEL)}」`:'')+(priceOf(process.env.WK_MODEL)?` $${priceOf(process.env.WK_MODEL).in}/$${priceOf(process.env.WK_MODEL).out}`:'')+(activeGroup()&&Number.isFinite(groupRatio(activeGroup()))?` ×${groupRatio(activeGroup())} ${activeGroup()}`:'')+(process.env.WK_REMOTE?'（远程）':'（本地）')):'没连模型',access:(APPROVAL_MODES.find(x=>x.id===approvalMode)||{}).label||approvalMode,skin:term.ink.name,rows:term.rows}));term.renderInput()
 }else show(copy.title+'\n'+copy.hello)
 // 开局只留一行状态、一行记忆：细节都能用 /panel /memory /feishu 自己查，

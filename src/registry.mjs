@@ -60,7 +60,8 @@ export const ACTIONS=[
  {id:'doctor',cmds:['doctor'],args:'',label:'环境诊断',group:'设置',help:'/doctor 环境与依赖诊断'},
  {id:'cost',cmds:['cost','花费','账单'],args:'',label:'看钱花在哪',group:'设置',help:'/cost 把上一轮拆开：输入多少 token、约多少钱、折成每百万多少，以及「入场费」里系统提示词/工具清单/历史各占多少；账单比拆账多出来的部分会单独说明（通常是记忆注入、通道固定开销、工具往返结果）。嫌贵先看这里，再决定是 /bare 还是 /model 换底座'},
  {id:'model',cmds:['model'],args:'[list|序号|名字|--temp|tag|base|main|price|group]',label:'切换模型',group:'设置',help:'/model 列候选（带标记、标出主力与执行底座、带单价）· /model 3 或 /model claude-opus-5-5 切换，切完下一句生效、远程写回 模型.txt；只想这一次用就加 --temp，不动 模型.txt · /model main <序号|名字> 把模型设为主力（开机默认就是它，不用每次敲 /model），/model main off 取消 · /model price 看实际单价（已乘分组倍率），/model price refresh 从网关重拉单价与分组 · /model group <通道名> 设走哪条通道（如 Antigravity_Cheap，账单上那个 0.73x），同一模型换通道能差 8 倍 · /model tag <序号|名字> <标记> 给模型打标记（如 持续模式与小说），标记里写「主力」也会顺手设成主力，/model tag 看全部、尾部 off 清除 · /model base <序号|名字> 设执行底座（子代理/车道/群聊走它），/model base off 跟回主模型；标记、主力、分组与底座存在 WK_HOME/models.json'},
- {id:'guide',cmds:['guide','指导'],args:'[on|off]',label:'指导派活（底座干活）',group:'设置',help:'/guide on 让当前主模型只定方向、只读审查，跑命令/改文件/装依赖全派给执行底座模型（欧迪子代理）干，上下文压缩摘要也走执行底座，不拿贵主模型做脏活；/guide off 恢复主模型自己动手'},
+ {id:'guide',cmds:['guide','指导'],args:'[on|off]',label:'底座接管工具循环',group:'设置',help:'/guide on（默认开）代码硬绑：只要设了执行底座（/model base），主对话整个工具循环（含读/搜/跑命令/总结）全部用底座模型发请求，主模型零参与，不靠提示词或 AI 决定；/guide off 切回主模型自己跑循环'},
+ {id:'talk',cmds:['talk','纯聊'],args:'<想说的话>',label:'主模型纯聊天（不带工具）',group:'设置',help:'/talk <内容> 用当前 /model 选的主对话模型纯聊一句：不挂任何工具、不进工具循环，适合只想让主模型动嘴回答的场景；正常发消息默认全走底座循环'},
  {id:'bare',cmds:['bare','clean','无痕'],args:'[on|off]',label:'无痕会话',group:'设置',help:'/bare 进无痕：人格档案、主提示词、工具照旧，只把「攒下的记忆」和「之前那一大坨上下文」留在门外——从这一句起算新的一张纸，记忆库不注入也不写入，每轮上限 24k，省钱但不换人设；再敲一次退出'},
  {id:'deep',cmds:['deep','长文','深聊','长文深聊'],args:'[on|off]',label:'长文深度交流',group:'设置',help:'/deep 进长文深聊：这一局只写不干活——工具只剩 read/search/list/web_fetch/read_result/view_image 六个只读的，一轮最多翻 4 次，省下的预算和上下文全给正文；正文不设字数闸，第一轮就要求写够，输出触顶自动从断句处续上，不用你喊继续；再敲一次退出。和 /bare 互不干扰（一个管带不带旧账，一个管这局写文章还是干活）'},
  {id:'promote',cmds:['promote','转正','收下','adopt'],args:'',label:'转正为正常会话',group:'设置',help:'/promote 在无痕里用：把刚聊的这一段原样转成正常会话——记忆注入、自动记记忆、每轮 64k 上限一起回来，说过的话不用再说一遍，敲完提示符就回到 私聊 > 。不在无痕里敲会告诉你不用转正（/keep 是群管理的老名字，别混）'},
@@ -87,7 +88,7 @@ export const KEYBINDINGS=[
 const byCmd=new Map()
 for(const a of ACTIONS){for(const c of a.cmds)byCmd.set('/'+c,a)}
 // 用户在界面（/ 菜单、Tab 补全、/help）直接可见的动作：基础交互、Goal/Plan/Todo 与压缩；其余内部功能仍可由模型用 action 调。
-export const BASIC=['new','resume','branch','ask','access','goal','plan','swarm','chahua','panel','feishu','compact','cost','guide','settings','memory','model','bare','deep','promote','quit']
+export const BASIC=['new','resume','branch','ask','access','goal','plan','swarm','chahua','panel','feishu','compact','cost','guide','talk','settings','memory','model','bare','deep','promote','quit']
 export const PRIMARY=BASIC.map(id=>'/'+(ACTIONS.find(a=>a.id===id)?.cmds[0]||id))
 const BASIC_ACTIONS=BASIC.map(id=>ACTIONS.find(a=>a.id===id)).filter(Boolean)
 // 这些动作不能由模型自行触发：退出/新会话/切频道/启动自主任务/绕过权限审批/交互面板

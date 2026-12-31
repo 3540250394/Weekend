@@ -115,6 +115,38 @@ test('契约：指导派活摘掉主模型脏活工具，底座 ollama 绑定 ex
  }finally{setRemote(null);process.env.WK_MODEL=keep}
 })
 
+test('硬路由：主循环 generate 绑 execModel 时，多轮工具 act 每一轮都走 deepseek，主模型 0 次',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'wk-hard-'))
+ writeFileSync(join(dir,'a.txt'),'底座接管测试文本内容','utf8')
+ const called=[]
+ const mainRemote={
+  model:'gemini-4-hydrogen',nativeTools:true,
+  forModel(next){
+   return {model:next,nativeTools:true,async generate(){return {content:'ok'}},async forModelInner(){}}
+  },
+  async generate(){called.push('MAIN_CALL');return {content:'不该调我'}},
+ }
+ // 用真实 agent() 循环跑：把 forModel 返回对象的 generate 包成 agent 期望的调用签名并记录 model
+ const baseGen=(next)=>{
+  let n=0
+  const fn=async(_msgs,_sig,_onText,_req)=>{n++;called.push(next);return n<=3?{content:'',toolCalls:[{id:'h'+n,name:'read',arguments:{path:'a.txt'}}],usage:null}:{content:'底座干完了',toolCalls:null,usage:null}}
+  fn.nativeTools=true;fn.model=next;return fn
+ }
+ mainRemote.forModel=next=>baseGen(next)
+ setRemote(mainRemote)
+ const keep=process.env.WK_MODEL
+ process.env.WK_MODEL='gemini-4-hydrogen'
+ try{
+  const cfg=setExec(emptyModelConfig(),'deepseek-v4.1-flash-1214')
+  const loopGenerate=ollama(()=>execModel(cfg)) // 与 main.mjs useBaseLoop 分支完全同一写法
+  const meta=await agent({root:dir,prompt:'读文件',generate:loopGenerate,maxRounds:8})
+  assert.equal(meta,'底座干完了')
+  assert.equal(called.length,4,'应跑 4 轮循环')
+  assert.ok(called.every(m=>m==='deepseek-v4.1-flash-1214'),'每一轮 act 请求都必须绑 deepseek：'+JSON.stringify(called))
+  assert.ok(!called.includes('MAIN_CALL')&&!called.includes('gemini-4-hydrogen'),'主模型一次都不许被调')
+ }finally{setRemote(null);if(keep===undefined)delete process.env.WK_MODEL;else process.env.WK_MODEL=keep;rmSync(dir,{recursive:true,force:true})}
+})
+
 test('契约：/guide 在斜杠菜单、帮助与补全三处可见',()=>{
  assert.equal(lookup('/guide')?.id,'guide')
  assert.equal(lookup('/指导')?.id,'guide')
