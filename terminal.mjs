@@ -195,6 +195,15 @@ export class Terminal extends EventEmitter{
     this.renderInput()
     return this
   }
+  // 状态行里的一格小数据（比如「无用量」）：不占正文、不刷屏，代价是只有一行字。
+  // 传空字符串就是清掉。重绘交给 renderInput，别自己拼转义序列。
+  setUsageNote(text=''){
+    const next=String(text||'')
+    if(this.usageNote===next)return this
+    this.usageNote=next
+    try{this.renderInput()}catch{}
+    return this
+  }
   setPrompt(s){
     if(this.ttty&&s!==this.promptText){
       this._clearInput();this._finishBlock(false)
@@ -857,7 +866,7 @@ export class Terminal extends EventEmitter{
     const summary=active.filter(x=>x.state!=='待答').filter(x=>x.state!=='done').map(x=>x.state+': '+x.text)
     const count=active.filter(x=>x.state==='done').length
     if(count&&this.expanded)summary.push(`完成 ${count} · /details`)
-    const status=[hint,this.files.length&&`附件 ${this.files.length} · /files`,this.waitLabel?.(),selected&&`引用 ${selected.actor} #${selected.id}`,this.block?.progress,...summary].filter(Boolean).join(' · ')
+    const status=[hint,this.usageNote,this.files.length&&`附件 ${this.files.length} · /files`,this.waitLabel?.(),selected&&`引用 ${selected.actor} #${selected.id}`,this.block?.progress,...summary].filter(Boolean).join(' · ')
     const styled=this.menuSource&&this.ttty&&this.cols>=34&&this.rows>=12
     const p=this.menuSource?'> ':this.promptText
     const rows=visualRows(this.draft,this.cols,p,'  ')

@@ -138,3 +138,30 @@ test('粘贴回归：100 个碎片拼成 2MB 大粘贴只产生一个折叠标�
   assert.equal(lines[0],full.trim())
   assert.ok(Date.now()-t0<1500,`大粘贴合并与提交耗时异常：${Date.now()-t0}ms`)
 })
+
+// ---- 「无用量」只配占一格状态，不许糊一屏 ----
+test('无用量提示改成状态行的一格数据，不再打印长句',async()=>{
+ const {Terminal}=await import('./terminal.mjs')
+ const {readFileSync}=await import('node:fs')
+ const src=readFileSync('main.mjs','utf8')
+ assert.ok(!src.includes('这条通道不回 token 用量'),'那行长句必须删掉，用户嫌碍眼')
+ assert.ok(src.includes('setUsageNote'),'改成写状态行了')
+ const t=Object.create(Terminal.prototype)
+ t.usageNote=''
+ const calls=[]
+ t.renderInput=()=>calls.push(1)
+ t.setUsageNote('无用量')
+ assert.equal(t.usageNote,'无用量','状态数据要记住')
+ assert.equal(calls.length,1,'设了要重绘一次')
+ t.setUsageNote('无用量')
+ assert.equal(calls.length,1,'同一个值别重复重绘，省得闪')
+ t.setUsageNote('')
+ assert.equal(t.usageNote,'','传空就清掉')
+ assert.equal(calls.length,2)
+})
+
+test('状态行真的会带上这格数据（渲染出来的那一行里有它）',async()=>{
+ const {Terminal}=await import('./terminal.mjs')
+ const src=(await import('node:fs')).readFileSync('terminal.mjs','utf8')
+ assert.match(src,/const status=\[hint,this\.usageNote,/, 'usageNote 必须进 status 数组的开头几格')
+})

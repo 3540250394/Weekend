@@ -113,10 +113,12 @@ function reportUsage({model,usage,round,parts}={}){
   const name=String(model||process.env.WK_MODEL||'')
   if(name&&!noUsageWarned.has(name)){
    noUsageWarned.add(name)
-   show(`  └ ${name} 这条通道不回 token 用量，本轮花了多少看不到（单价查 /model price；要精确核对就 /model deepseek-v4.1-flash-1214 --temp 跑一轮对比）`)
+   // 只留一格状态数据，别再甩一整行说明——想细看就 /cost。
+   try{term.setUsageNote?.('无用量')}catch{}
   }
   return
  }
+ try{term.setUsageNote?.('')}catch{}
  const limit=+(process.env.WK_COST_WARN_TOKENS||120000)||120000
  const cost=costOf(model,pin,pout)
  lastCost={model:model||process.env.WK_MODEL||'',pin,pout,cost,parts:parts||null,at:Date.now()}
