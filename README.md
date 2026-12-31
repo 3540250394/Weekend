@@ -11,7 +11,7 @@
 - **它是真办事，不是陪你寒暄。** 在终端丢一句需求，或者躺床上用手机飞书吼一句，它自己去查、去改、去跑；活儿多就拆给欧迪它们分头并行，干完了把结果端到你面前。
 - **有人专门盯着它别犯蠢。** 普通 Agent 翻车了只会换个姿势嘴硬。Weekend 把「跑腿」和「审查」拆成两个搭档：乔恩专门复盘卡点、证据和盲区，让下一次跑腿不白跑。
 - **省下来的都是真金白银。** 加菲猫懒，懒得让你多花钱：脏活累活交给便宜模型，记忆只取用得上的，上下文快满了自己收。每一轮花了多少、贵在哪儿，一句话拆给你看。
-- **记事记仇随你，隐私不出这道门。** 你的偏好、踩过的坑它都记得；不想让它记的，一键「无痕」——撕掉的是记录纸页，加菲猫还是那只加菲猫。整个跑在你自己电脑上，密钥、聊天和记忆库都留在本地，接云端模型或本地模型随你挑。
+- **记事记仇随你，隐私不出这道门。** 你的偏好、踩过的坑，由本地混元 Hy-Memory 记忆模型自动提炼入库（纯本地跑，记事不花一分钱 API 费）；不想让它记的，一键「无痕」——撕掉的是记录纸页，加菲猫还是那只加菲猫。整个跑在你自己电脑上，密钥、聊天和记忆库都留在本地，接云端模型或本地模型随你挑。
 - **不写代码的时候，它是间小说编辑部。** 仓库里自带「一拍」创作工作台，能从一句梗概磨到大纲、人物、分镜和成稿。顺手还能用浏览器里的节点画布折腾想法。
 
 纯本地，MIT 开源。往下就是它的实拍画面；想装一个回去，按后面「环境要求 → 配置一：接模型 → 启动一：终端 Agent」走，几分钟就能跑起来。
@@ -396,7 +396,7 @@ Weekend 的主体是一个终端里的 Agent 循环：它把对话、工具调�
 - **Node.js ≥ 22.5**（用到 `node:sqlite`、`node --test`）
 - **Python ≥ 3.10**（一拍工作台、飞书机器人）
 - 可选：`python -m pip install jsonschema`（一拍的书稿结构校验）
-- 可选：`ollama`（想跑本地模型时）
+- 可选：`ollama`（想跑本地对话模型，或者要跑下面「配置：长期记忆模型」时，用它自带的 `llama-server.exe`）
 
 ```powershell
 npm install
@@ -435,6 +435,78 @@ node --disable-warning=ExperimentalWarning src/launch.mjs
 ```
 
 常用的可选环境变量：`WK_MAX_TOKENS`（单次回复上限）、`WK_MAX_ROUNDS`（单轮最多几轮工具循环）、`WK_HOME`（个人数据目录，默认 `~/.weekend`）、`WK_RULES_DIR`（规则目录，默认 `rules/`）、`WK_PORT`、`WK_SKIP_MCP=1`（跳过 MCP 加载）、`WK_STREAM_IDLE_TIMEOUT_MS`。
+
+## 配置：长期记忆模型 Hy-Memory（混元，可选）
+
+Weekend 的长期记忆不是简单往文件里塞聊天记录，而是接了**腾讯混元开源的 Hy-Memory 记忆框架 + 专用记忆模型 Hy-Memory-30B-A3B**（30B MoE，每次只激活约 3B 参数，专门训练来提炼偏好、处理冲突和更新事实）。配套的向量检索用 0.6B 的 Qwen3-Embedding。
+
+它**完全跑在你本机**：抽取记忆不花 API 费，记下来的库也存在你自己的硬盘上。而且**装完不用你手动开服务**——在终端里敲 `/memory start` 或第一次 `/memory add`，Weekend 会自动拉起三个本地进程（记忆写入模型 + 向量模型 + Hy-Memory Python 服务），不用它们时聊天也绝不卡：记忆服务没启动，召回会在几百毫秒内静默跳过。
+
+> 不装它也能正常用 Weekend 聊天和干活，只是没有「跨会话自动记住你的偏好」。不想看到后台尝试连记忆服务的日志，可以设 `$env:WK_HY_MEMORY='0'` 彻底关掉。
+
+### 1. 准备运行环境（Python venv + llama-server）
+
+Weekend 默认去 `%LOCALAPPDATA%\Programs\Ollama\lib\ollama\llama-server.exe` 找推理程序——**装过 Ollama 就自带了，不需要 `ollama pull` 任何模型**，也不用显卡（记忆写入默认走纯 CPU + 内存映射，不跟你的对话模型抢显存）。
+
+没有 Ollama 的话，去 llama.cpp 的 Releases 下载 Windows 版压缩包解压（DLL 要和 exe 放在一起），然后设 `$env:WK_LLAMA_SERVER_BIN='解压目录\llama-server.exe'`。
+
+### 2. 建虚拟环境并装官方 SDK
+
+Weekend 默认调用 `D:\hy-memory\venv` 这个虚拟环境（数据和缓存也默认放 D 盘，不占 C 盘）：
+
+```powershell
+python -m venv D:\hy-memory\venv
+D:\hy-memory\venv\Scripts\python.exe -m pip install -U pip
+D:\hy-memory\venv\Scripts\python.exe -m pip install "hy-memory==2.0.17"
+```
+
+### 3. 下载两个 GGUF 权重文件
+
+共约 **8.1 GB**（记忆模型约 7.5 GB + 向量模型约 0.6 GB），国内直连 Hugging Face 慢的话，把下面链接里的 `huggingface.co` 换成 `hf-mirror.com` 再下：
+
+```powershell
+New-Item -ItemType Directory -Force D:\models\hy-memory | Out-Null
+
+# ① 混元专用记忆写入模型（官方 GGUF：tencent/Hy-Memory-30B-A3B-GGUF）
+curl.exe -L "https://huggingface.co/tencent/Hy-Memory-30B-A3B-GGUF/resolve/main/Hy-Memory-30B-A3B-Q8_0-expsIQ1_M.gguf" -o "D:\models\hy-memory\Hy-Memory-30B-A3B-Q8_0-expsIQ1_M.gguf"
+
+# ② 本地向量检索模型（官方 GGUF：Qwen/Qwen3-Embedding-0.6B-GGUF，注意存成下面这个名字）
+curl.exe -L "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf" -o "D:\models\hy-memory\qwen3-embedding-0.6b.gguf"
+```
+
+想换更小的量化版本（比如官方仓库里的 `Q8_0-expsIQ2_XXS`），下回来后改一下 `WK_HY_GGUF` 指过去就行，不用按默认文件名放。
+
+### 4. 启动终端，验证记忆服务
+
+正常 `.\wk.cmd` 启动后，在输入框敲：
+
+```text
+/memory start
+```
+
+看到「Hy-Memory 服务已就绪：http://127.0.0.1:19527」就装好了。之后常用的几条命令：
+
+- `/memory add 我不吃香菜，口味偏辣`：手动记一条（日常聊天也会默认后台自动抽取，可用 `/memory auto off` 关掉自动捕获）
+- `/memory search 口味`：按意思搜记忆，不是死抠关键词
+- `/memory list` / `/memory profile`：看它最近记住了什么、它眼里你是个什么样的人
+- `/memory forget <id>`：哪条记岔了直接删
+- `/memory stop`：停掉本地记忆服务，释放内存
+
+### 5. 路径或端口不一样？改这几个环境变量就够
+
+所有路径默认按 D 盘写，**电脑没有 D 盘或者想装别处，按这张表设环境变量**（设置在启动 `wk.cmd` 之前）：
+
+| 环境变量 | 默认值 | 什么时候改 |
+|---|---|---|
+| `WK_HY_MEMORY` | 开启（设 `0` 关闭） | 不装本地记忆模型时设为 `'0'` |
+| `WK_HY_PYTHON` | `D:\hy-memory\venv\Scripts\python.exe` | venv 建在别的位置时 |
+| `WK_HY_DATA_DIR` | `D:\hy-memory\data` | 没有 D 盘，或想换记忆库/日志目录时 |
+| `WK_HY_GGUF` | `D:\models\hy-memory\Hy-Memory-30B-A3B-Q8_0-expsIQ1_M.gguf` | 换了记忆模型文件或别的量化档位 |
+| `WK_HY_EMBED_GGUF` | `D:\models\hy-memory\qwen3-embedding-0.6b.gguf` | 向量模型文件不在默认位置时 |
+| `WK_LLAMA_SERVER_BIN` | `%LOCALAPPDATA%\Programs\Ollama\lib\ollama\llama-server.exe` | 不用 Ollama 自带的 llama-server 时 |
+| `WK_HY_PORT` / `WK_HY_LLM_URL` / `WK_HY_EMBED_URL` | `19527` / `127.0.0.1:11435` / `127.0.0.1:11436` | 本机这三个端口被别的程序占了时 |
+
+硬件提醒：记忆写入默认 6 线程纯 CPU 跑（`WK_HY_LLAMA_THREADS` 可调），16 GB 内存起步比较舒服；首次写入一条长对话要本地模型提炼几十秒，它在后台排队慢慢写，不会卡住你当下这一轮回答。
 
 ## 启动一：终端 Agent
 
