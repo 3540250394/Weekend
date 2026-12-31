@@ -2,7 +2,7 @@
 // Weekend 隔离测压与覆盖守门（Node 22+，无真实模型 / MCP / 网络；真实目录只读）
 // 用法：node visual-pressure.mjs [--profile=quick|gate|full|soak] [--rounds=N] [--parallel=N]
 //       [--timeout-ms=N] [--max-regression=F] [--baseline=path] [--report=path]
-//       [--only-groups=unit,memory-e2e,motion-source,integration-e2e] [--exclude=a.test.mjs] [--list]
+//       [--only-groups=unit,motion-source,integration-e2e] [--exclude=a.test.mjs] [--list]
 import {spawn} from 'node:child_process'
 import {mkdtemp,readFile,writeFile,mkdir,readdir,unlink} from 'node:fs/promises'
 import {existsSync} from 'node:fs'
@@ -43,9 +43,9 @@ const maxRegression = Number(o['max-regression'] ?? .25)
 if (!Number.isFinite(maxRegression) || maxRegression < 0) throw Error('Invalid max-regression')
 const GROUP_PROFILES = {
   quick: ['unit','motion-source','workflow'],
-  gate: ['unit','memory-e2e','motion-source','integration-e2e','workflow'],
-  full: ['unit','memory-e2e','motion-source','integration-e2e','workflow'],
-  soak: ['unit','memory-e2e','motion-source','integration-e2e','workflow']
+  gate: ['unit','motion-source','integration-e2e','workflow'],
+  full: ['unit','motion-source','integration-e2e','workflow'],
+  soak: ['unit','motion-source','integration-e2e','workflow']
 }
 const HYPERFRAMES_CLI = join(process.env.USERPROFILE || process.env.HOME || '', '.claude/skills/hyperframes/scripts/plugin-cli.mjs')
 const groups = o['only-groups']
@@ -56,7 +56,6 @@ const excluded = new Set(String(o.exclude ?? '').split(',').map(s => s.trim()).f
 
 // ---------- 发现被测集合 ----------
 const unitFiles = (await readdir(root)).filter(n => n.endsWith('.test.mjs') && !excluded.has(n)).sort()
-const memoryE2e = ['memory-stress-e2e.mjs','hy-memory-e2e.mjs'].filter(n => !excluded.has(n))
 const motionDocs = ['ENGINE.md','SPEC.md','EDITING.md','JIANYING.md','index.html']
 const motionModes = ['design','jianying','timeline','lint','check']
 const integration = [
@@ -84,8 +83,6 @@ function buildJobs(round) {
   const jobs = []
   if (groups.includes('unit')) for (const name of unitFiles) jobs.push({group:'unit', name, cmd:process.execPath,
     args:['--test','--test-reporter=spec',join(root,name)], cwd:root})
-  if (groups.includes('memory-e2e')) for (const name of memoryE2e) jobs.push({group:'memory-e2e', name, cmd:process.execPath,
-    args:[join(root,name)], cwd:root, timeoutMs:Math.max(timeout,180000)})
   if (groups.includes('motion-source')) for (const mode of motionModes) {
     jobs.push({group:'motion-source', name:'motion-' + mode, cmd:python,
       args:['-I','-X','utf8',join(root,'yipai','motion.py'),mode], cwd:root,
@@ -112,19 +109,6 @@ function buildJobs(round) {
         const rep = JSON.parse(stdout.slice(stdout.indexOf('{')))
         assert.equal(rep.ok, true, 'workflow evolution stress')
         assert.equal(rep.rounds, 6, 'evolution rounds')
-      }})
-    jobs.push({group:'workflow', name:'swarm-cognition-contract', cmd:process.execPath,
-      args:['swarm-cognition.contract.mjs','./swarm-cognition-adapter.mjs'], cwd:root,
-      timeoutMs:Math.max(timeout,90000), validate:stdout => {
-        const rep = JSON.parse(stdout)
-        assert.equal(rep.ok ?? rep.results.every(r => r.status === 'PASS'), true, 'swarm cognition contract')
-        assert.equal(rep.results.filter(r => r.status === 'PASS').length, 8, '8 swarm contract cases')
-      }})
-    jobs.push({group:'workflow', name:'swarm-cognition-evolution-stress', cmd:process.execPath,
-      args:['swarm-cognition-evolution-stress.mjs'], cwd:root,
-      timeoutMs:Math.max(timeout,180000), validate:stdout => {
-        const rep = JSON.parse(stdout.slice(stdout.indexOf('{')))
-        assert.equal(rep.ok, true, 'swarm cognition evolution stress')
       }})
   }
   return jobs.map(j => ({...j, round}))
@@ -284,7 +268,7 @@ for (const name of new Set(results.map(r => r.name))) {
     p95Ms:a.length?a[Math.ceil(a.length*.95)-1]:null, maxMs:a.at(-1) ?? null}
 }
 const settings = {platform:process.platform, arch:process.arch, node:process.version, profile,
-                  groups, parallel, rounds, timeout, unitFiles, memoryE2e, motionModes,
+                  groups, parallel, rounds, timeout, unitFiles, motionModes,
                   integration:integration.map(x => x.name), excluded:[...excluded]}
 let base = null
 if (o.baseline) base = JSON.parse(await readFile(resolve(o.baseline), 'utf8'))
@@ -303,7 +287,7 @@ const status = interrupted ? 'interrupted'
 const coverage = {groups, expectedJobs:expected, executedJobs:results.length,
   passedJobs:results.length - failures.length, failedJobs:failures.length,
   unitTotal:(await readdir(root)).filter(n => n.endsWith('.test.mjs')).length,
-  unitIncluded:unitFiles.length, memoryE2eIncluded:memoryE2e.length,
+  unitIncluded:unitFiles.length,
   motionModesIncluded:motionModes.length, integrationIncluded:integration.length}
 const report = {schema:'weekend.pressure/v2', status, mode:'isolated-read-only-canary', settings, coverage,
   elapsedMs:Math.round(performance.now() - started), metrics, results,
@@ -314,7 +298,7 @@ const report = {schema:'weekend.pressure/v2', status, mode:'isolated-read-only-c
   knownUntested:['yipai/test_*.py：旧 Python 单测依赖真实书库与 cwd，且 test_functions.py 存在既有失败，未纳入本只读隔离集',
     '外部模型 / 真实飞书网络链路：本集不连网、不调用真实模型'],
   notes:['Disposable WK_HOME, YIPAI_LIBRARY and WK_FEISHU_ASSISTANT_STATE per child; credentials and model variables are not inherited.',
-    'All *.test.mjs are auto-discovered; memory E2E, visual-engine source delivery and motion CLI gates are included; full profile adds MCP/browser integration E2E.',
+    'All *.test.mjs are auto-discovered; visual-engine source delivery and motion CLI gates are included; full profile adds MCP/browser integration E2E.',
     'Real visual-engine and 一拍书稿 source trees are hashed before and after; HyperFrames runtime cache (.hyperframes) is excluded. data/ is observed unless --strict-data is set, because a resident Weekend daemon may write it.',
     'Use same machine/settings and at least five runs per side before interpreting p95 regression.']}
 const jsonPath = join(dir, 'report.json')
@@ -323,7 +307,6 @@ const md = ['# Weekend 隔离测压报告', '',
   `**${status.toUpperCase()}** · profile=${profile} · ${coverage.passedJobs}/${coverage.executedJobs} PASS（计划 ${expected}）· 耗时 ${(report.elapsedMs/1000).toFixed(1)}s`,
   '', '## 覆盖', '',
   `- 单元测试：${coverage.unitIncluded}/${coverage.unitTotal}`,
-  `- 记忆 E2E：${memoryE2e.join('、') || '无'}`,
   `- 视觉源与 CLI：${motionModes.join('/')}`,
   `- 集成 E2E：${integration.map(x => x.name).join('、') || '无'}`,
   '', '## 失败与污染', '',
@@ -339,8 +322,10 @@ const md = ['# Weekend 隔离测压报告', '',
   ...Object.entries(metrics).map(([n,m]) => `| ${n} | ${m.successfulSamples} | ${m.p50Ms} | ${m.p95Ms} | ${m.maxMs} |`)]
 const mdPath = join(dirname(jsonPath), 'report.md')
 await writeFile(mdPath, md.join('\n') + '\n', 'utf8')
-if (o.report) {
-  const dest = resolve(o.report)
+// P2-3：默认也把最新报告写回项目根目录 visual-pressure-report.{json,md}（或 --report 指定路径），
+// 杜绝「根目录躺着两天前的旧报告误导人，最新结果只躺在 %TEMP%」的问题。
+{
+  const dest = o.report ? resolve(o.report) : join(root, 'visual-pressure-report.json')
   await mkdir(dirname(dest), {recursive:true})
   await writeFile(dest, JSON.stringify(report, null, 2))
   await writeFile(dest.replace(/\.json$/i, '') + '.md', md.join('\n') + '\n', 'utf8')

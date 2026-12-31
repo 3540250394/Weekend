@@ -10,7 +10,7 @@ const HERE=import.meta.dirname
 const WORKER=join(HERE,'workflow-worker.mjs')
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 
-function child(args,{signal,timeoutMs=14000}={}){
+function child(args,{signal,timeoutMs=12000}={}){
  let proc=null
  const p=new Promise((resolve,reject)=>{
   let out='',err='',done=false
@@ -36,14 +36,16 @@ function child(args,{signal,timeoutMs=14000}={}){
   }
  })
  p.proc=proc
+ p.kill=()=>{try{proc?.kill('SIGKILL')}catch{}}
  return p
 }
 
-async function waitBarrier(home,{signal,timeoutMs=12000}={}){
+async function waitBarrier(home,{signal,timeoutMs=10000}={}){
  const deadline=Date.now()+timeoutMs
+ const j=openJournal(home)
  while(Date.now()<deadline){
   if(signal?.aborted)throw Object.assign(Error('aborted'),{name:'AbortError'})
-  const j=openJournal(home)
+  j.sync()
   if(j.entries.some(e=>e.kind==='barrier'&&e.name))return true
   await sleep(5)
  }
@@ -53,15 +55,19 @@ async function waitBarrier(home,{signal,timeoutMs=12000}={}){
 async function runRestart(spec,{home,signal}){
  const args=o=>[`--home=${home}`,`--spec=${JSON.stringify(spec)}`,...(o.crash?[`--crash=${o.crash}`]:[])]
  const a=child(args({crash:spec.crashAt}),{signal})
- await waitBarrier(home,{signal})
+ try{
+  await waitBarrier(home,{signal})
+ }catch(e){a.kill();await a.catch(()=>{});throw e}
  // 直接 SIGKILL 进程 A；不等待 stdout、不执行优雅 flush
- try{a.proc.kill('SIGKILL')}catch{}
+ a.kill()
  await a.catch(()=>{})
  const b=await child(args({}),{signal})
- const evidence=evidenceOf(openJournal(home).entries)
- const parsed=(()=>{try{return JSON.parse(b.out)}catch{return null}})()
- if(parsed?.evidence)return parsed.evidence
- return evidence
+ const parsed=(()=>{try{return JSON.parse(b.out.trim().split('\n').at(-1))}catch{return null}})()
+ if(parsed?.evidence){
+  // 附带假 sink 实际落盘计数供调用方交叉核对副作用未被重复执行
+  return {...parsed.evidence,sinkCount:parsed.sinkCount}
+ }
+ return evidenceOf(openJournal(home).entries)
 }
 
 function expectedFailure(spec,reason){
@@ -72,10 +78,9 @@ function expectedFailure(spec,reason){
 
 async function observeEvolution(spec,evidence,home){
  const passed=evidence.finalState==='completed'||expectedFailure(spec,evidence.reason)
- const evolution=createEvolution({home,verifier:async policy=>verifyPolicy(policy)})
+ const evolution=createEvolution({home:join(home,'evo-observe'),verifier:async policy=>verifyPolicy(policy)})
  evolution.observe({reason:evidence.reason??'unknown',spec,evidence:{casePass:passed}})
- const evolved=evolution.gaps({min:2}).length?await evolution.evolve():[]
- return {passed,policy:evolution.policy(),evolved}
+ if(evolution.gaps({min:2}).length)await evolution.evolve()
 }
 
 export async function exercise(spec,{home,signal}={}){
@@ -86,10 +91,9 @@ export async function exercise(spec,{home,signal}={}){
   return evidence
  }
  const r=await child([`--home=${home}`,`--spec=${JSON.stringify(spec)}`],{signal})
- const evidence=evidenceOf(openJournal(home).entries)
- const parsed=(()=>{try{return JSON.parse(r.out)}catch{return null}})()
- const observed=parsed?.evidence??evidence
- observeEvolution(spec,observed,home)
+ const parsed=(()=>{try{return JSON.parse(r.out.trim().split('\n').at(-1))}catch{return null}})()
+ const observed=parsed?.evidence?{...parsed.evidence,sinkCount:parsed.sinkCount}:evidenceOf(openJournal(home).entries)
+ await observeEvolution(spec,observed,home)
  return observed
 }
 

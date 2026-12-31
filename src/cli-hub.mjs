@@ -8,15 +8,27 @@ export const CLI_HUB_ACTIONS=['list','search','info','install','run','help','pre
 const NAME_RE=/^[a-z0-9][a-z0-9_-]{0,63}$/i
 const BAD_ARG=/[;|&$<>`\x00-\x1f]/
 const MAX_OUT=12000
-const SAFE_WORDS=/^(?:--help|-h|--json|list|get|show|inspect|status|info|version|can)\b/i
-const WRITE_WORDS=/^(?:install|create|render|export|save|edit|set|import|add|build|generate|apply|write|convert|open|project)\b/i
+// --help/-h 纯查看参数；注意 --json 只是输出格式开关，绝不是「只读保证」，不能用来洗白写操作
+const HELP_ONLY_WORDS=/^(?:--help|-h)$/i
+const SAFE_VERB_WORDS=/^(?:list|get|show|inspect|status|info|version|can)$/i
+const WRITE_WORDS=/^(?:install|create|render|export|save|edit|set|import|add|build|generate|apply|write|convert|open|project)$/i
 const DANGER_WORDS=/(?:^|\s)(?:uninstall|delete|remove|rm|clear|wipe|purge|overwrite|format|reset|kill|system|--force|-f)(?:\s|$)/i
 
 export function classifyRisk(action,args=[]){
- const joined=[action,...args].join(' ').toLowerCase()
+ const list=Array.isArray(args)?args.map(String):String(args||'').split(/\s+/).filter(Boolean)
+ const joined=[action,...list].join(' ').toLowerCase()
  if(action==='uninstall'||DANGER_WORDS.test(joined))return 'danger'
  if(action==='install')return 'caution'
- if(action==='run'&&args.some(a=>WRITE_WORDS.test(a))&&!args.some(a=>SAFE_WORDS.test(a)))return 'caution'
+ if(action==='run'){
+  if(!list.length)return 'caution'
+  // 命中任意写动词（export/render/save/build 等）一律 caution，即便同时带了 --json
+  if(list.some(a=>WRITE_WORDS.test(a)))return 'caution'
+  // 输出文件重定向参数（--output/-o/--out 指向外部路径）也按写操作对待
+  if(list.some(a=>/^(--output|--out|-o)$/i.test(a)))return 'caution'
+  if(list.every(a=>HELP_ONLY_WORDS.test(a)||SAFE_VERB_WORDS.test(a)||/^--json$/i.test(a)))return 'safe'
+  // run 执行外部 harness 默认带副作用风险：未识别子命令按 caution 审批，不再默认 safe 免审
+  return 'caution'
+ }
  return 'safe'
 }
 function checkName(name){

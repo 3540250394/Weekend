@@ -38,7 +38,7 @@ export const ACTIONS=[
  {id:'rooms',cmds:['rooms'],args:'',label:'群与频道',group:'日常',help:'/rooms 列出当前项目持久化的群/频道'},
  {id:'contacts',cmds:['contacts'],args:'',label:'联系人',group:'日常',help:'/contacts 列出 Person/Agent 联系人（持久化）'},
  {id:'files',cmds:['files'],args:'',label:'待发附件',group:'文件',help:'/files 查看已暂存附件'},
- {id:'memory',cmds:['memory'],args:'[status|auto on|off|search 词|remember 域 原话|add|confirm|why|scope|revoke|archive|forget|history|rebuild]',label:'分域记忆',group:'设置',help:'/memory [status|auto on|off|search 词|remember 域 原话|…] 分域长期记忆；用户说「记住…」「以后不要…」「叫我…」时系统自动确认入库，模型补记隐含偏好用 action /memory remember 域 原话，禁止把猜测写成已确认事实'},
+ {id:'memory',cmds:['memory'],args:'[status|add 原话|remember 原话|search 词|list|get id|edit id 新内容|forget id|profile|auto on|off|start|stop]',label:'长期记忆',group:'设置',help:'/memory [status|add 原话|remember 原话|search 词|list|get id|edit id 新内容|forget id|profile|auto on|off|start|stop] 长期记忆（腾讯 Hy-Memory SDK + 本地模型）：聊天自动抽取偏好事实、按本轮话题语义召回；补记用 /memory add 原话（模型补记也可用 action /memory add 原话），删除用 /memory forget id'},
  {id:'abilities',cmds:['abilities'],args:'[discover|install|enable|authorize|revoke|upgrade|rollback]',label:'能力与授权',group:'设置',help:'/abilities [discover|install|enable|authorize|revoke|uninstall|upgrade|rollback|get] 统一能力清单与授权'},
  {id:'settings',cmds:['settings','context'],args:'[set|audit|clear]',label:'设置',group:'设置',help:'/settings 打开上下文交互菜单（开关、触发/目标水位、压缩要求点选改）· 也可 /settings set triggerPct 80 · /settings audit · /settings clear'},
  {id:'access',cmds:['access'],args:'[status|full|chat|readonly|off|scope all|custom|project|allow <id>|deny <id>|remove <id>|block <cmd>|unblock <cmd>|root <目录>|unroot <目录>|list|reset]',label:'访问权限',group:'设置',help:'/access 打开交互菜单（数字键或↑↓选等级、可访问范围、增删白/黑名单、禁用命令、指定目录、恢复默认；默认完全控制+全范围）· 也可 /access scope all|custom|project、/access root <目录> 直接改；权限设置仅本地终端可改'},
@@ -53,7 +53,7 @@ export const ACTIONS=[
  {id:'goal',cmds:['goal'],args:'[目标|continue|pause|edit|done|stop]',label:'目标卡',group:'持续模式',help:'/goal 目标 开目标 · /goal 看进度 · /goal continue 连推一批 · /goal done 由你拍板结案 · /goal stop 暂停'},
  {id:'plan',cmds:['plan','todo'],args:'[步骤1|步骤2|top 步骤|move 关键词|1 done|1 doing|1 del]',label:'计划与待办',group:'持续模式',help:'/plan 看计划 · /plan 步骤1|步骤2 拆步 · /plan 1 done 勾掉 · /plan top 千层面 插队置顶 · /plan move 睡觉 重排'},
  {id:'swarm',cmds:['swarm'],args:'目标 | off',label:'并行车道',group:'持续模式',help:'/swarm 目标 三条车道一起翻：翻冰箱（事实与来源）/ 挑刺（反例与坑）/ 动手（步骤与代价）· /swarm off 收车道'},
- {id:'compact',cmds:['compact','yasuo'],args:'[压缩要求|set 要求|status]',label:'压缩上下文',group:'持续模式',help:'/yasuo（同 /compact）立即按当前要求压缩本频道上下文 · /yasuo 压缩时保留… 保存要求并立即压缩 · /yasuo set 要求 只存要求 · /yasuo status 看状态'},
+ {id:'compact',cmds:['compact','yasuo'],args:'[压缩要求|set 要求|status|log]',label:'压缩上下文',group:'持续模式',help:'/yasuo（同 /compact）立即按当前要求压缩本频道上下文 · /yasuo 压缩时保留… 保存要求并立即压缩 · /yasuo set 要求 只存要求 · /yasuo status 看状态与当前水位 · /yasuo log 看最近十次压缩省了多少'},
  {id:'goal-mod',cmds:['goal-mod'],args:'改|暂停|继续|终止',label:'改目标',group:'持续模式',help:'/goal-mod 改|暂停|继续|终止 修改目标卡'},
  {id:'trace',cmds:['trace'],args:'词',label:'溯源',group:'持续模式',help:'/trace 词 溯源节点'},
  {id:'cli',cmds:['cli'],args:'[list|search|info|install|help|run|preview|status] [名称] [参数…]',label:'外部软件 CLI 调度',group:'能力',help:'/cli search cad · /cli info freecad · /cli install freecad · /cli help freecad · /cli run freecad --json ...'},
@@ -86,11 +86,13 @@ export const KEYBINDINGS=[
 const byCmd=new Map()
 for(const a of ACTIONS){for(const c of a.cmds)byCmd.set('/'+c,a)}
 // 用户在界面（/ 菜单、Tab 补全、/help）直接可见的动作：基础交互、Goal/Plan/Todo 与压缩；其余内部功能仍可由模型用 action 调。
-export const BASIC=['new','resume','branch','ask','access','goal','plan','swarm','chahua','panel','feishu','compact','cost','settings','model','bare','deep','promote','quit']
+export const BASIC=['new','resume','branch','ask','access','goal','plan','swarm','chahua','panel','feishu','compact','cost','settings','memory','model','bare','deep','promote','quit']
 export const PRIMARY=BASIC.map(id=>'/'+(ACTIONS.find(a=>a.id===id)?.cmds[0]||id))
 const BASIC_ACTIONS=BASIC.map(id=>ACTIONS.find(a=>a.id===id)).filter(Boolean)
 // 这些动作不能由模型自行触发：退出/新会话/切频道/启动自主任务/绕过权限审批/交互面板
-export const AI_BLOCKED=new Set(['quit','new','resume','branch','p','group','join','ask','access','stop','allow','deny','cards','work','member','help','chahua','panel','feishu','model','bare','promote'])
+// P0-4 防模型自我提权：cli（装/跑外部软件）、config（可改 permissions.mode 权限档）、abilities/call/connect（自授权并调外部能力）
+// 一律不进模型 action 目录也不允许 action 调用；模型走专用工具（cli_hub 等）由 command 审批统一把关。
+export const AI_BLOCKED=new Set(['quit','new','resume','branch','p','group','join','ask','access','stop','allow','deny','cards','work','member','help','chahua','panel','feishu','model','bare','promote','cli','config','abilities','call','connect'])
 export function isDevAllowed(env=process.env){return false}
 export function actionsFor({dev=false,model=true}={}){return ACTIONS.filter(a=>(!a.dev||dev)&&(!a.model||model))}
 export function basicActions({dev=false,model=true}={}){return BASIC_ACTIONS.filter(a=>(!a.model||model))}

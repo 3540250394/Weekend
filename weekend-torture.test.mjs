@@ -30,7 +30,6 @@ import {createSessions} from './src/sessions.mjs'
 import {SceneStore} from './session.mjs'
 import {Tasks} from './src/tasks.mjs'
 import {createAgentRuntime,writeMailbox,readMailbox,pollMailbox,filterWorkerTools,formatNotification,WORKER_BLOCKED,FORK_BOILERPLATE} from './src/agents.mjs'
-import {memory} from './memory.mjs'
 import {createGoalFlow,renderReport} from './src/goal-flow.mjs'
 import {createMcpRegistry,loadMcpConfig,normalizeMcpToolName,isMcpToolName} from './src/mcp.mjs'
 import {cliHub,classifyRisk,formatHubResult} from './src/cli-hub.mjs'
@@ -864,88 +863,6 @@ test('E2E 中文文件邮箱风暴 / 批量写入原子合并、并发轮询 rea
   for(const n of names)assert.equal(pollMailbox(home,'team-x',n).length,40)
 })
 
-// ───────────────────────── G. 长期记忆全生命周期与 3 倍基准 ─────────────────────────
-test('E2E 记忆 / 候选确认、guess 禁转正、替代链版本、撤回、归档、遗忘与索引重建持久化',async t=>{
-  const dir=tmp(t),db=new DatabaseSync(':memory:')
-  t.after(()=>db.close())
-  let clock=1700000000000
-  const m=memory({db,dir,now:()=>clock++})
-  assert.throws(()=>m.add('未知域','内容',{source:'user'}),/unknown domain/)
-  assert.throws(()=>m.add('preference','  ',{source:'user'}),/invalid text/)
-  assert.throws(()=>m.add('preference','带\n## 标题注入',{source:'user'}),/invalid text/)
-  assert.throws(()=>m.add('preference','正常',{source:'robot'}),/source required/)
-  const r1=m.add('preference','用户喜欢千层面',{source:'user',condition:{project:'p1'}})
-  assert.equal(r1.state,'candidate')
-  assert.equal(m.query({project:'p1'}).length,0,'candidate 不得进入生效记忆')
-  m.confirm(r1.id)
-  assert.equal(m.query({project:'p1'}).length,1)
-  assert.equal(m.query({project:'p2'}).length,0,'条件 scope 过滤')
-  const guess=m.add('preference','猜测用户讨厌芝士',{source:'guess'})
-  assert.throws(()=>m.confirm(guess.id),/guess must not/)
-  // scope 派生新版本并自动 archive 旧版
-  const r2=m.scope(r1.id,{project:'p2'})
-  assert.equal(r2.version,2)
-  assert.equal(m.history(r1.id).length,2)
-  assert.equal(m.why(r2.id).chain.length,2)
-  // 直接 add(supersedes) + confirm 自动 revoke 旧确认
-  const r3=m.add('preference','用户喜欢肉酱千层面',{source:'user',supersedes:r2.id,condition:{project:'p2'}})
-  m.confirm(r3.id)
-  assert.ok(m.revokedIds().has(r2.id))
-  assert.equal(r1.state,'archived')
-  const r4=m.add('preference','临时偏好：喜欢辣',{source:'user'});m.confirm(r4.id)
-  m.revoke(r4.id)
-  assert.equal(m.query({}).some(x=>x.id===r4.id),false)
-  assert.ok(m.revokedIds().has(r4.id))
-  m.archive(guess.id)
-  assert.throws(()=>m.revoke(guess.id),/only confirmed/)
-  // forget 删索引保留 Markdown 历史标记
-  const f=m.forget(r3.id)
-  assert.equal(f.forgotten,r3.id)
-  assert.ok(m.revokedIds().has(r3.id))
-  m.flush()
-  // 全新实例从磁盘 Markdown 重建索引，forget/状态不丢
-  m.rebuildIndex()
-  const m2=memory({db,dir})
-  assert.equal(m2.query({}).filter(x=>!m.revokedIds().has(x.id)).length,0)
-  assert.ok(readFileSync(join(dir,'preference.md'),'utf8').includes('state: forgotten'))
-  assert.ok(m.relevant({}).render()===m.relevant({}).render())
-})
-
-test('E2E 记忆 3 倍基准 / 增量缓存与批量 upsert vs 旧全量重写 Markdown 算法',async t=>{
-  const dirN=tmp(t),dirL=tmp(t),dbN=new DatabaseSync(':memory:'),dbL=new DatabaseSync(':memory:')
-  t.after(()=>{dbN.close();dbL.close()})
-  const m=memory({db:dbN,dir:dirN})
-  // 旧算法模拟：每次 add/confirm 都重写整个域 Markdown 并对每条记录重新 prepare+DELETE 全表再逐条 INSERT
-  dbL.exec('CREATE TABLE mem(id TEXT PRIMARY KEY,domain TEXT,state TEXT,text TEXT)')
-  const oldFile=join(dirL,'preference.md')
-  let oldMd=''
-  function legacySync(){
-    writeFileSync(oldFile,oldMd)
-    dbL.prepare('DELETE FROM mem').run()
-    for(const part of oldMd.split('\n---\n'))if(part){const [id,state,...rest]=part.split('|');dbL.prepare('INSERT INTO mem VALUES(?,?,?,?)').run(id,state,rest.join('|'))}
-  }
-  const N=heavy?200:120
-  let t0=now()
-  for(let i=0;i<N;i++){
-    const id='id-'+i,txt=`偏好 ${i} 千层面配方与厨房动线说明`
-    oldMd+=(oldMd?'\n---\n':'')+`${id}|candidate|${txt}`
-    legacySync()
-    oldMd=oldMd.replace(`${id}|candidate|`,`${id}|confirmed|`)
-    legacySync()
-  }
-  const legacyMs=now()-t0
-  t0=now()
-  for(let i=0;i<N;i++){const r=m.add('preference',`偏好 ${i} 千层面配方与厨房动线说明`,{source:'user'});m.confirm(r.id)}
-  const newMs=now()-t0
-  m.flush()
-  assert.equal(m.query({}).length,N)
-  checkRatio(t,'memory add+confirm 写入吞吐',legacyMs,newMs,'ms',3)
-  // query 缓存命中 vs 首次未命中计算
-  for(let i=0;i<5;i++)m.query({project:'x',room:'r'+i})
-  t0=now();for(let i=0;i<200;i++)m.query({project:'x',room:'r'+i%5});const warmQ=now()-t0
-  t0=now();for(let i=0;i<200;i++)m.query({project:'x',room:'cold-'+i});const coldQ=now()-t0
-  checkRatio(t,'memory query 缓存命中 vs 冷过滤',coldQ,warmQ,'ms',3)
-})
 
 // ───────────────────────── H. 目标流 /plan /todo 与注册表完整性 ─────────────────────────
 test('E2E GoalFlow / 创建、计划、批次推进、连续无进展刹停、重启解除武装与用户专属结案',t=>{

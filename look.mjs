@@ -188,7 +188,8 @@ export function welcome(ink,cols,dir,mode,{model=null,access=null,skin=null,rows
   `${ink.accent(copy.title)}${ink.muted(' · '+copy.sub)}`,
   ink.reply(clip(copy.hello,w)),
   ...meta.map(([k,v])=>ink.muted(clip(`${k}  ${v}`,w))),
-  ink.accent(clip(copy.go,w))
+  ink.muted(clip('搭档  加菲猫统筹 · 欧迪跑腿 · 乔恩审查',w)),
+   ink.accent(clip(copy.go,w))
  ]
  // 横排：图占 faceW，中间空三格，剩下的都归字；字至少留 30 格才值得并排
  const asideW=room(faceW)

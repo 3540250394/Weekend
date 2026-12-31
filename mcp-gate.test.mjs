@@ -124,7 +124,7 @@ test('老开关：WK_MCP_LAZY=0 时回到全量直发（给排查留后路）',a
  await agent({root:process.cwd(),prompt:'x',generate:async(msgs,sig,onDelta,opts)=>{
   sent.push(opts?.tools||[])
   return {content:'ok',usage:{input_tokens:1,output_tokens:1}}
- },approve:async()=>true,maxRounds:1,identity:'',history:[],emit:()=>{},context:{},autoCompact:false,mcp:fakeMcp(tools)})
+ },approve:async()=>true,maxRounds:1,identity:'',history:[],emit:()=>{},context:{},autoCompact:false,mcp:fakeMcp(tools),window:200000})
  const names=(sent[0]||[]).map(t=>t.function?.name)
  assert.equal(names.filter(n=>String(n).startsWith('mcp__')).length,38,'关掉按需后应恢复全量 38 个')
  delete process.env.WK_MCP_LAZY

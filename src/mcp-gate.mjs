@@ -86,9 +86,11 @@ export function resolveMcpName(name,specs=[]){
  const byTail=all.filter(n=>mcpShort(n).split('__').pop()===short)
  if(byTail.length===1)return {name:byTail[0]}
  if(byTail.length>1)return {error:`短名 ${raw} 在多个服务器上都有，请写全名：`+byTail.join(' / ')}
+ // 裸服务器名（如只写 filesystem）绝不自动挑该服务器唯一工具执行：那等于把「服务器名」升级成写文件调用。
+ // 即使该服务器下只有一个工具，也明确报错并列出候选工具名让模型写全。
  const byPrefix=all.filter(n=>mcpShort(n).startsWith(short+'__'))
- if(byPrefix.length===1)return {name:byPrefix[0]}
- if(byPrefix.length>1)return {error:`${raw} 匹配到 ${byPrefix.length} 个工具，写得更具体些：`+byPrefix.slice(0,12).join(' / ')}
+ if(byPrefix.length===1)return {error:`「${raw}」看起来是服务器名而非工具名；该服务器下的工具是 ${mcpShort(byPrefix[0])}，请明确写工具全名再调用`}
+ if(byPrefix.length>1)return {error:`${raw} 是服务器名（或前缀），匹配到 ${byPrefix.length} 个工具，请写全名：`+byPrefix.slice(0,12).join(' / ')}
  return {error:`没有叫 ${raw} 的 MCP 工具，先 mcp_list 查一下名字`}
 }
 
@@ -103,7 +105,9 @@ export function helpText(name,specs=[],{max=4000}={}){
 }
 
 // 执行门户：返回字符串直接回给模型；不是门户名返回 null，交给后面的常规分发。
-export async function runGate({name,args={},mcp=null,specs=[]}={}){
+// 权限钩子：当调用方传入 permissions 或 approve 时，mcp_call 按 permissions.mcp（默认 ask）做审批，fail-closed；
+// signal 一路透传到 mcp.call，保证 /stop 能中断挂死的 MCP 调用。
+export async function runGate({name,args={},mcp=null,specs=[],permissions=null,approve=null,signal=null}={}){
  if(!GATE_TOOL_NAMES.has(name))return null
  if(!mcp||typeof mcp.call!=='function')return 'MCP 未连接，这次调不了；改用本地工具或告诉用户 MCP 没起来'
  if(name==='mcp_list')return listText(specs,{query:args.query,server:args.server})
@@ -112,9 +116,21 @@ export async function runGate({name,args={},mcp=null,specs=[]}={}){
  if(r.error)return r.error
  const payload=args.arguments&&typeof args.arguments==='object'?args.arguments:{}
  try{
-  const out=await mcp.call(r.name,payload)
+  if(permissions!==null||typeof approve==='function'){
+   const permObj=typeof permissions==='function'?permissions():permissions||{}
+   const p=permObj.mcp??'ask'
+   if(p==='deny')throw Error('权限拒绝：mcp（MCP 工具调用已被禁用）')
+   if(p==='ask'){
+    if(typeof approve!=='function')throw Error('操作未获批准，未执行（缺少审批回调）')
+    const ok=await approve(`调用 MCP 工具 ${r.name}，参数：${JSON.stringify(payload).slice(0,300)}`,signal)
+    if(ok!==true)return '工具失败：操作未获批准，未执行'
+   }
+  }
+  signal?.throwIfAborted?.()
+  const out=await mcp.call(r.name,payload,signal)
   return typeof out==='string'?out:JSON.stringify(out)
  }catch(e){
+  if(signal?.aborted)throw e
   return `工具失败：${e?.message||e}`
  }
 }

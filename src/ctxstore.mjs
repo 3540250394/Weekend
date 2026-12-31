@@ -10,8 +10,15 @@ export function ensureContextTables(db){
  CREATE TABLE IF NOT EXISTS wk_ctx_config(k TEXT PRIMARY KEY, v TEXT);`)
 }
 export function recordCompression(db,plan,{room=''}={}){
- if(!db||!plan)return null
+ // 明确未发生压缩的计划绝不入库（防止 wk_ctx_compressions 被普通对话刷爆）；
+ // 10 秒内完全相同的 before/after 结果做去重节流，避免多轮循环重复写同一份大 plan。
+ if(!db||!plan||plan.compressed===false)return null
  ensureContextTables(db)
+ try{
+  const last=prep(db,'SELECT before_tokens,after_tokens,at FROM wk_ctx_compressions WHERE room=? ORDER BY n DESC LIMIT 1').get(room)
+  const now=Number(plan.at)||Date.now()
+  if(last&&Number(last.before_tokens)===Number(plan.beforeTokens||0)&&Number(last.after_tokens)===Number(plan.afterTokens||0)&&now-Number(last.at)<10000)return null
+ }catch{}
  const version=Number(prep(db,'SELECT COALESCE(MAX(version),0)+1 v FROM wk_ctx_compressions WHERE room=?').get(room)?.v)||1
  const full={...(plan||{}),room,version}
  const row=prep(db,'INSERT INTO wk_ctx_compressions(room,reason,source,at,before_tokens,after_tokens,trigger_pct,target_pct,plan,version) VALUES(?,?,?,?,?,?,?,?,?,?)').run(room,full.reason||'',full.source||'auto',full.at||Date.now(),full.beforeTokens??0,full.afterTokens??0,full.triggerPct??0,full.targetPct??0,JSON.stringify(full),version)

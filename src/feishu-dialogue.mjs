@@ -14,8 +14,8 @@ export function addFeishuTarget(job,target,group=false){
 
 // 原文直发：超单条上限只按字数逐字续段，不 trim 掉内容、不加标题/表情/编号，不转文件。
 export async function sendFeishuText(bot,text,targets){
- const body=String(text??'').trim()
- if(!bot||!body||!Array.isArray(targets))return 0
+ const body=String(text??'')
+ if(!bot||!body.trim()||!Array.isArray(targets))return 0
  const seen=new Set()
  let sent=0
  for(const item of targets){
@@ -23,9 +23,16 @@ export async function sendFeishuText(bot,text,targets){
   if(!t||seen.has(t))continue
   seen.add(t)
   try{
-   if(typeof bot.pushSegments==='function')await bot.pushSegments(body,t,!!item.group)
-   else await bot.push(body,t,!!item.group)
-   sent++
+   if(typeof bot.pushSegments==='function'){
+    const r=await bot.pushSegments(body,t,!!item.group)
+    // 真实 pushSegments 返回 {sent,total,ok}：只有整段完整送达才算成功，绝不盲加 sent（P1-8）。
+    // 兼容旧 mock 返回数字：正数表示送达，0 或 {ok:false} 一律算失败。
+    const ok=typeof r==='number'?r>0:!!(r&&r.ok===true)
+    if(ok)sent++
+   }else{
+    const r=await bot.push(body,t,!!item.group)
+    if(r!==false)sent++
+   }
   }catch{}
  }
  return sent

@@ -17,19 +17,31 @@ const MAX_AGE_MS=60000         // 超过 1 分钟的补推旧消息直接丢，�
 const RATE_PER_SEC=5,RATE_PER_MIN=100
 const GONE_MARKS=['注销','不存在','not exist','invalid','no permission','230002','230013','99992361']
 
+// 按 UTF-16 码元安全裁剪：长度上限 3000 按 .length 计，绝不在高代理处下刀把 emoji 劈成半个导致飞书 400（P1-8）
 export function clip(text){
  const s=String(text??'').trim()
- return s.length<=MAX_LEN?s:Array.from(s).slice(0,MAX_LEN-1).join('')+'…'
+ if(s.length<=MAX_LEN)return s
+ let cut=s.slice(0,MAX_LEN-1)
+ const last=cut.charCodeAt(cut.length-1)
+ if(last>=0xD800&&last<=0xDBFF)cut=cut.slice(0,-1)
+ return cut+'…'
 }
-// 按「一行一条」拆成多条短消息：每个要点单独发，超长行再硬切，最多 maxSegs 段。
-// 助理说话要分段发，把几个要点合并成一坨在手机上没法看。
+// 不 trim 原文的安全裁剪：供精确分段内部使用，保证分段拼起来与原文一字不差
+function clipExactRaw(text){
+ const s=String(text??'')
+ if(s.length<=MAX_LEN)return s
+ let cut=s.slice(0,MAX_LEN)
+ const last=cut.charCodeAt(cut.length-1)
+ if(last>=0xD800&&last<=0xDBFF)cut=cut.slice(0,-1)
+ return cut
+}
+// 按「一行一条」拆成多条短消息：超长行按 UTF-16 码元预算切段，最多 maxSegs 段。
 export function splitForFeishu(text,{maxLen=140,maxSegs=8}={}){
  const s=clip(text)
  const lines=s.split('\n').map(l=>l.replace(/\r/g,'').trim()).filter(Boolean)
  const parts=[]
  for(const line of lines){
-  const arr=Array.from(line)
-  if(arr.length>maxLen){for(let i=0;i<arr.length;i+=maxLen)parts.push(arr.slice(i,i+maxLen).join(''))}
+  if(line.length>maxLen){for(const seg of splitExact(line,maxLen))parts.push(seg)}
   else parts.push(line)
  }
  if(parts.length>maxSegs){
@@ -39,12 +51,21 @@ export function splitForFeishu(text,{maxLen=140,maxSegs=8}={}){
  }
  return parts
 }
-// 完整回复回传：逐字切段，不 trim、不省略、不编号，拼回来与原文一字不差。
+// 完整回复回传：按 UTF-16 码元预算切段（默认 ≤1800 码元，低于 3000 上限不被二次裁剪），
+// 不 trim、不省略、不劈代理对，join('') 与原文一字不差（P1-8）。
 export function splitExact(text,maxLen=1800){
  const s=String(text??'')
  if(!s)return []
- const arr=Array.from(s),out=[]
- for(let i=0;i<arr.length;i+=maxLen)out.push(arr.slice(i,i+maxLen).join(''))
+ const budget=Math.max(2,Math.min(MAX_LEN,Math.floor(Number(maxLen)||1800)))
+ const out=[]
+ let i=0
+ while(i<s.length){
+  let end=Math.min(i+budget,s.length)
+  if(end<s.length){const c=s.charCodeAt(end-1);if(c>=0xD800&&c<=0xDBFF)end--}
+  if(end<=i)end=Math.min(i+2,s.length)
+  out.push(s.slice(i,end))
+  i=end
+ }
  return out
 }
 export function stripMentions(text){
@@ -145,10 +166,10 @@ export function writeFeishuConfig(patch,file=DEFAULT_CONFIG_FILE,onError=null){
 }
 function mask(id){return id?String(id).slice(0,8)+'…':''}
 
-export function createFeishuBot({configFile=DEFAULT_CONFIG_FILE,targetsFile=DEFAULT_TARGETS_FILE,onText=null,onStatus=null,log=null}={}){
+export function createFeishuBot({configFile=DEFAULT_CONFIG_FILE,targetsFile=DEFAULT_TARGETS_FILE,onText=null,onStatus=null,onReject=null,accessCheck=null,client:initialClient=null,log=null}={}){
  const cfg=readFeishuConfig(configFile)
- let Lark=null,client=null,wsClient=null
- let online=false,current=null
+ let Lark=null,client=initialClient,wsClient=null
+ let online=!!initialClient,current=null
  const seen=new Set(),feed=[],sendTimes=[],logs=[]
  const state={config:cfg,started:false,reason:'',lastError:'',fileBlocked:false}
  // 日志只进内存，绝不打到终端界面（TTY 会被裸 console 输出覆盖）；只有状态变化走 onStatus 一行短提示。
@@ -188,36 +209,50 @@ export function createFeishuBot({configFile=DEFAULT_CONFIG_FILE,targetsFile=DEFA
   feed.push({dir,text:body,who,ts:new Date().toTimeString().slice(0,8)})
   if(feed.length>60)feed.shift()
  }
- function rateOk(){
-  const now=Date.now()
-  while(sendTimes.length&&now-sendTimes[0]>60000)sendTimes.shift()
-  if(sendTimes.length>=RATE_PER_MIN)return false
-  if(sendTimes.filter(t=>now-t<1000).length>=RATE_PER_SEC)return false
-  sendTimes.push(now);return true
+const sleepMs=ms=>new Promise(r=>setTimeout(r,ms))
+function rateState(){
+ const now=Date.now()
+ while(sendTimes.length&&now-sendTimes[0]>60000)sendTimes.shift()
+ const inSec=sendTimes.filter(t=>now-t<1000)
+ if(sendTimes.length>=RATE_PER_MIN)return {ok:false,reason:'minute',waitMs:0}
+ if(inSec.length>=RATE_PER_SEC)return {ok:false,reason:'second',waitMs:Math.max(30,1000-(now-inSec[0])+20)}
+ sendTimes.push(now);return {ok:true}
+}
+// 限流可重试时做有上限的退避等待（最多 rateRetries 次，单次最多等 1200ms）；
+// 触发每分钟额度上限则立即返回 false，不阻塞整串分段链。
+async function acquireRateSlot(rateRetries=3){
+ for(let i=0;i<=rateRetries;i++){
+  const st=rateState()
+  if(st.ok)return {ok:true}
+  if(st.reason==='minute'||i===rateRetries)return {ok:false,reason:st.reason}
+  await sleepMs(Math.min(1200,st.waitMs))
  }
- async function sendText(target,group,text){
-  const body=clip(text)
-  if(!client||!target||!body)return false
-  if(!rateOk()){note('[Feishu] 发送被限流，丢弃一条');return false}
-  try{
-   const res=await client.im.v1.message.create({
-    params:{receive_id_type:group?'chat_id':'open_id'},
-    data:{receive_id:target,msg_type:'text',content:JSON.stringify({text:body})}
-   })
-   if(res&&res.code!==undefined&&res.code!==0){
-    note('[Feishu] 发送失败：'+res.code+' - '+res.msg)
-    if(GONE_MARKS.some(m=>String(res.msg||'').includes(m)))forget(group?'chats':'users',target)
-    return false
-   }
-   rememberFeed('out',body,group?'群':'私聊')
-   return true
-  }catch(e){
-   note('[Feishu] 发送异常：'+e.message)
-   if(GONE_MARKS.some(m=>String(e.message||'').includes(m)))forget(group?'chats':'users',target)
+ return {ok:false,reason:'rate'}
+}
+async function sendText(target,group,text,{exact=false,rateRetries=3}={}){
+ const body=exact?clipExactRaw(text):clip(text)
+ if(!client||!target||!body)return false
+ const slot=await acquireRateSlot(rateRetries)
+ if(!slot.ok){note('[Feishu] 发送被限流'+(slot.reason==='minute'?'（达每分钟上限）':'（退避重试后仍限流）')+'，停止该条发送');return false}
+ try{
+  const res=await client.im.v1.message.create({
+   params:{receive_id_type:group?'chat_id':'open_id'},
+   data:{receive_id:target,msg_type:'text',content:JSON.stringify({text:body})}
+  })
+  if(res&&res.code!==undefined&&res.code!==0){
+   note('[Feishu] 发送失败：'+res.code+' - '+res.msg)
+   if(GONE_MARKS.some(m=>String(res.msg||'').includes(m)))forget(group?'chats':'users',target)
    return false
   }
+  rememberFeed('out',body,group?'群':'私聊')
+  return true
+ }catch(e){
+  note('[Feishu] 发送异常：'+e.message)
+  if(GONE_MARKS.some(m=>String(e.message||'').includes(m)))forget(group?'chats':'users',target)
+  return false
  }
- // 从任意线程主动发一条；留空目标自动挑「最近说话的那个会话」或第一个已记录目标。
+}
+// 从任意线程主动发一条；留空目标自动挑「最近说话的那个会话」或第一个已记录目标。
  function push(text,target='',group=true){
   const t=clip(text)
   if(!t)return Promise.resolve(false)
@@ -230,24 +265,31 @@ export function createFeishuBot({configFile=DEFAULT_CONFIG_FILE,targetsFile=DEFA
  // 但不再给消息打 [1/3] 这种编号：碎片化本身就是噪音，长内容应该打包成文件，
  // 所以这里只在超过单条上限时逐字续发，标签一律不加。
  let segChain=Promise.resolve()
- async function pushSegments(text,target='',group=true,opts={}){
-  const parts=splitExact(text,Number(opts.maxLen)||1800)
-  if(!parts.length)return 0
-  if(!online||!client){note('[Feishu] 分段推送失败：机器人未连上');return 0}
-  const pick=pickTarget(target,group,{current,data:targets()})
-  if(!pick.target){note('[Feishu] 分段推送失败：还没记录到目标');return 0}
-  const run=async()=>{
-   let n=0
-   for(let i=0;i<parts.length;i++){
-    if(await sendText(pick.target,pick.group,parts[i]))n++
-    if(i<parts.length-1)await new Promise(r=>setTimeout(r,260))
+async function pushSegments(text,target='',group=true,opts={}){
+ const parts=splitExact(text,Number(opts.maxLen)||1800)
+ if(!parts.length)return {sent:0,total:0,ok:false}
+ if(!online||!client){note('[Feishu] 分段推送失败：机器人未连上');return {sent:0,total:parts.length,ok:false}}
+ const pick=pickTarget(target,group,{current,data:targets()})
+ if(!pick.target){note('[Feishu] 分段推送失败：还没记录到目标');return {sent:0,total:parts.length,ok:false}}
+ const run=async()=>{
+  let n=0
+  const delay=opts.delayMs===undefined?260:Math.max(0,Number(opts.delayMs)||0)
+  for(let i=0;i<parts.length;i++){
+   const ok=await sendText(pick.target,pick.group,parts[i],{exact:true,rateRetries:opts.rateRetries??3})
+   if(!ok){
+    // 任一段最终发送失败立即中止后续段：绝不跳过失联段继续发后面的正文造成「缺块假完整」（P1-8）
+    note(`[Feishu] 第 ${i+1}/${parts.length} 段发送失败，已中止剩余 ${parts.length-i-1} 段避免正文断层`)
+    return {sent:n,total:parts.length,ok:false,failedIndex:i}
    }
-   return n
+   n++
+   if(i<parts.length-1&&delay>0)await new Promise(r=>setTimeout(r,delay))
   }
-  const task=segChain.then(run,run)
-  segChain=task.then(()=>{},()=>{})
-  return task
+  return {sent:n,total:parts.length,ok:n===parts.length}
  }
+ const task=segChain.then(run,run)
+ segChain=task.then(()=>{},()=>{})
+ return task
+}
  // 传文件：先传 im/v1/files 拿 file_key，再用 file 消息发过去。
  // 长回答打包的 .md、终端里生成的图片/文档，都走这一条路 —— 手机上点开就是原文件。
  async function pushFile(filePath,{target='',group=true,caption='',name=''}={}){
@@ -342,6 +384,16 @@ export function createFeishuBot({configFile=DEFAULT_CONFIG_FILE,targetsFile=DEFA
   const verdict=shouldHandle(m,{seen})
   if(!verdict.ok)return
   if(m.messageId){seen.add(m.messageId);if(seen.size>1000)seen.delete(seen.values().next().value)}
+  // 权限前置（P1-7）：黑名单/被拒用户绝不在权限检查前落盘 targets 或改写 current 默认推送目标
+  if(typeof accessCheck==='function'){
+   let acc=null
+   try{acc=await accessCheck(m)}catch(e){acc={ok:false,reason:'权限检查异常：'+e.message}}
+   if(acc&&acc.ok===false){
+    note(`[Feishu] 权限拒绝（不记目标、不改当前会话）：${acc.reason||'无权限'}`)
+    if(typeof onReject==='function'){try{await onReject(m,acc)}catch{}}
+    return
+   }
+  }
   remember(m.group?'chats':'users',m.target)
   if(!m.group&&m.openId)remember('users',m.openId)
   current={target:m.target,group:m.group}

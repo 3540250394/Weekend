@@ -2,8 +2,7 @@ import {unveil} from './src/unveil.mjs'
 import {assignment} from './src/delegate.mjs'
 import {Modes} from './modes.mjs'
 import {SceneStore} from './session.mjs'
-import {memory} from './memory.mjs'
-import {capture as captureMemory,store as storeMemory,stats as memoryStats,memoryContext as memoryCtx,recall as recallMemory} from './auto-memory.mjs'
+import {HyMemoryBridge,hyConfig,formatItemLines,extractMemoryItems} from './src/hy-memory.mjs'
 import {abilities} from './abilities.mjs'
 import {artifacts} from './artifacts.mjs'
 import {homedir} from 'node:os'
@@ -16,17 +15,19 @@ import {scan} from './harness.mjs'
 import {copy,welcome,palette} from './look.mjs'
 import {store} from './stream-store.mjs'
 import {agent as runAgent,TOOL_SPECS,PERSONA} from './agent-loop.mjs'
-import {createAgentRuntime,filterWorkerTools,filterGuideTools,GUIDE_SYSTEM,FORK_BOILERPLATE} from './src/agents.mjs'
+import {createAgentRuntime,filterWorkerTools,filterGuideTools,GUIDE_SYSTEM,FORK_BOILERPLATE,resolveSubRole,ODIE_SUFFIX,JON_SUFFIX,JON_TOOL_NAMES} from './src/agents.mjs'
+import {createEvolution,verifyPolicy} from './src/workflow.mjs'
 import {createMcpRegistry} from './src/mcp.mjs'
 import {ollama,listModels} from './provider.mjs'
-import {resolveModel,modelListText,writeModelName,filterChatModels} from './src/model-switch.mjs'
+import {resolveModel,modelListText,writeModelName,filterChatModels,windowForModel} from './src/model-switch.mjs'
 import {loadModelConfig,saveModelConfig,setTag,tagOf,setExec,execModel,setMain,mainModel,setGroup,resolveByTag,guideMode} from './src/model-tags.mjs'
 import {priceOf,costOf,usageLine,formatCost,setPrices,dynamicPrices,fetchPricing,setGroups,groups,setActiveGroup,activeGroup,groupRatio,rawPriceOfModel,setModelGroups,groupApplies,modelGroups} from './src/model-cost.mjs'
 import {helpText,completerFor,lookup,canonical,AI_BLOCKED} from './src/registry.mjs'
 import {identityFor,BARE_SOFT_CAP,promptFor as barePrompt,leaveBare} from './src/bare.mjs'
 import {filterDeepTools,DEEP_MAX_ROUNDS,DEEP_MIN_CHARS,DEEP_SYSTEM,DEEP_EXPANSION_NUDGE,DEEP_ALIASES,renderDeep,parseModeArg} from './src/deep.mjs'
-import {buildContext,parseCompressRule,filterRevoked,createResultStore} from './src/context.mjs'
+import {parseCompressRule} from './src/context.mjs'
 import {parseCompactInstruction,compactMessages,conversationTokens} from './compact.mjs'
+import {compactNote,compactBadge,overflowNote,firstTimeHint,logLine} from './src/compact-note.mjs'
 import {cliHub,formatHubResult,CLI_HUB_ACTIONS} from './src/cli-hub.mjs'
 import {createGoalFlow,renderReport} from './src/goal-flow.mjs'
 import {createSwarm,laneAsk,LANE_BOOK} from './src/swarm.mjs'
@@ -54,7 +55,11 @@ const homeDir=typeof dir==='string'?dir:fileURLToPath(dir)
 // 存在个人世界里（WK_HOME/models.json），跟仓库无关，换机器也能带走。
 const MODEL_CFG_FILE=path.join(homeDir,'models.json')
 let modelCfg=loadModelConfig(MODEL_CFG_FILE)
-function saveModelCfg(next){modelCfg=next;saveModelConfig(MODEL_CFG_FILE,next);return modelCfg}
+// P2-2 关键路径写失败不静默：统一记录内部告警到终端（不抛崩主循环），便于排查配置没存上的原因
+function noteInternalError(where,e){
+ try{show('⚠ 内部写入告警：'+where+' 失败（'+(String(e?.message||e).slice(0,80)||'未知错误')+'）')}catch{try{console.error('[Weekend]',where,e?.message||e)}catch{}}
+}
+function saveModelCfg(next){modelCfg=next;if(!saveModelConfig(MODEL_CFG_FILE,next))noteInternalError('保存 models.json',Error('write returned false'));return modelCfg}
 // 单价：先吃本地缓存（开机横幅当场就能标价），再悄悄跟网关对一次账。
 // 网关 /api/pricing 是公开的，系数就是 $/百万，不用谁来手抄。
 const PRICE_FILE=path.join(homeDir,'prices.json')
@@ -151,28 +156,55 @@ export function describeToolCall(name,args={}){
  const label=shortPath(p)||toStr(rawArgs.query||rawArgs.name||'').slice(0,20)
  return {title,label,action:`正在调用 ${n}${label?' '+label:''}`,detail:p||toStr(rawArgs.query||rawArgs.name||'')}
 }
-const subNodes=new Map(),workerColors=['purple','cyan','yellow','green']
-let workerColorSeq=0
-function syncTaskTree(){try{term.setTaskTree?.([...subNodes.values()].map(({id,label,action,state,color})=>({id,label,action,state,color})))}catch{}}
-const agents=createAgentRuntime({root,home:homeDir,
+const subNodes=new Map()
+const syncTaskTree=()=>{try{term.setTaskTree?.([...subNodes.values()].map(({id,role,label,action,state,startedAt,tokens})=>({id,role,label,action,state,startedAt,tokens})))}catch{}}
+// 子代理交差卡：永久落进主屏滚动区（不被 1.5 秒后的动态区清理吃掉），结论先行、元信息压暗
+function commitWorkerCard(roleLabel,taskLabel,ok,body,startedAt,tokens){
+ const sec=Math.max(1,Math.round((Date.now()-startedAt)/1000))
+ const flat=String(body||'').replace(/\s+/g,' ').trim()
+ const cost=Number(tokens)>0?' · '+tokens+' tok':'',secs=sec+'s'
+ const head=' '+term._c(ok?'green':'red',ok?'✓':'✗')+' '+term.ink.speaker(roleLabel)+' '+term.ink.muted(ok?'交付':'未完成')+' · '+taskLabel+term.ink.muted('  '+secs+cost)
+ const lines=[head,...(flat?term._lines('  ⎿ '+flat).slice(0,3).map(l=>term.ink.muted(l)):[])]
+ if(term.ttty&&!term.reading){try{term._appendLines(lines);term.renderInput?.()}catch{show(roleLabel+(ok?'交付：':'未完成：')+flat.slice(0,200))}}
+ else show(roleLabel+(ok?'交付：':'未完成：')+flat.slice(0,300))
+}
+// 生产自进化与工作流日志接线（P0-7）：持久化 evolution 观察库 + 子代理 durable journal 真实落盘
+const mainEvolution=createEvolution({home:path.join(homeDir,'evolution'),verifier:async p=>verifyPolicy(p)})
+const agents=createAgentRuntime({root,home:homeDir,durable:true,evolution:mainEvolution,
  runWorker:async({task,prompt,history,cwd,signal,isFork})=>{
-  const color=workerColors[workerColorSeq++%workerColors.length]
-  const node={id:task.id,label:String(task.name||task.description||'子代理').slice(0,16),action:'准备开工',state:'running',color}
-  subNodes.set(task.id,node);syncTaskTree()
+  const custom=task.subagentType==='custom'
+  const roleKey=custom?'custom':(task.subagentType==='jon'?'jon':resolveSubRole({subagentType:task.subagentType,name:task.name,description:task.description}))
+  const roleLabel=roleKey==='jon'?'乔恩':roleKey==='odie'?'欧迪':String(task.name||'帮手')
+  const taskLabel=String(task.description||taskLabelShort(task.prompt)).replace(/^委派-/,'').slice(0,16)
+  const node={id:task.id,role:roleLabel,label:taskLabel,action:'准备开工',state:'running',startedAt:Date.now(),tokens:0}
+  task._roleLabel=roleLabel;subNodes.set(task.id,node);syncTaskTree()
   try{
+   // 子代理必须继承主会话的审批权限档与真实审批回调（P0-3）：
+   // 绝不因「后台子代理」身份跳过 write/command/ask 审批；权限档与主会话实时同步。
+   const identity=custom
+    ?(isFork?`${FORK_BOILERPLATE}`:`你是子代理 ${task.name}（任务 ${task.id}）。直接完成交付，不反问。`)
+    :(isFork?FORK_BOILERPLATE+'\n':'')+'你是'+(roleKey==='jon'?'乔恩（Jon）':'欧迪（Odie）')+'，由加菲猫派出的独立子代理（任务 '+task.id+'）。\n'+(roleKey==='jon'?JON_SUFFIX:ODIE_SUFFIX)
+   const toolList=roleKey==='jon'?filterWorkerTools(TOOL_SPECS,{isFork}).filter(t=>JON_TOOL_NAMES.includes(t.name)):filterWorkerTools(TOOL_SPECS,{isFork})
    const meta=await runAgent({root:cwd,prompt,generate:execGenerate(),signal,history:history||[],
-    identity:isFork?`${FORK_BOILERPLATE}`:`你是子代理 ${task.name}（任务 ${task.id}）。直接完成交付，不反问。`,
-    toolList:filterWorkerTools(TOOL_SPECS,{isFork}),maxRounds:+(process.env.WK_MAX_ROUNDS||16)||16,returnMeta:true,extraRoots:()=>accessCfg.extraRoots,scope:()=>accessCfg.scope,
-    emit:(actor,body)=>{if(actor==='工具'&&body?.phase==='start'){const d=describeToolCall(body.name,body.args);const n=subNodes.get(task.id);if(n){n.action=d.action;syncTaskTree()}}}})
+    identity,tools:toolList,maxRounds:+(process.env.WK_MAX_ROUNDS||16)||16,returnMeta:true,slashMenu:false,mcp:roleKey==='jon'?null:mcp,extraRoots:()=>accessCfg.extraRoots,scope:()=>accessCfg.scope,
+    permissions:()=>approvalPerms(approvalMode),approve:makeJobApprover(job),host:hostTools,
+    emit:(actor,body)=>{
+     const n=subNodes.get(task.id);if(!n)return
+     if(actor==='工具'&&body?.phase==='start'){const d=describeToolCall(body.name,body.args);n.action=d.action;syncTaskTree()}
+     else if(actor==='用量'&&body){n.tokens=Number(body.totalTokens)||n.tokens;syncTaskTree()}
+    }})
    const cur=subNodes.get(task.id);if(cur){cur.state='done';cur.action='完成';syncTaskTree()}
+   task._cardDone=true;commitWorkerCard(roleLabel,taskLabel,true,meta.text,node.startedAt,meta.tokens||node.tokens)
    return {text:meta.text,usage:{total_tokens:meta.tokens||0}}
   }catch(e){
-   const cur=subNodes.get(task.id);if(cur){cur.state='fail';cur.action=signal?.aborted?'已停止':'出错：'+String(e?.message||e).slice(0,20);syncTaskTree()}
+   const cur=subNodes.get(task.id);if(cur){cur.state='fail';cur.action=signal?.aborted?'已停止':'出错';syncTaskTree()}
+   task._cardDone=true;commitWorkerCard(roleLabel,taskLabel,false,signal?.aborted?'已中止':String(e?.message||e),node.startedAt,node.tokens)
    throw e
   }finally{
-   const t=setTimeout(()=>{if(subNodes.get(task.id)===node){subNodes.delete(task.id);syncTaskTree()}},1500);t.unref?.()
+   const t=setTimeout(()=>{if(subNodes.get(task.id)===node){subNodes.delete(task.id);syncTaskTree()}},2000);t.unref?.()
   }
  }})
+function taskLabelShort(p){return String(p||'任务').replace(/\s+/g,' ').slice(0,14)}
 const readyMcp=skipMcp?Promise.resolve([]):mcp.start().catch(()=>console.error('MCP 初始化失败'))
 mkdirSync(dir,{recursive:true});const hub=new Hub((typeof dir==='string'?path.join(dir,'weekend.db'):new URL('weekend.db',dir)))
 const SESSION='weekend:'+root,TASK='room'
@@ -196,6 +228,32 @@ function show(s,opts){
  const text=String(s)
  if(capture){capture.push(text);return}
  term.message(text,opts)
+}
+// 统一审批队列回调（主循环与 runWorker 子代理共用）：
+// - 批准时 resolve(true)（配合 tools/codex-tools/web-fetch 的 ok!==true fail-closed 检查）；
+// - 拒绝 / 暂停 / 插话打断时 reject 带 code='DENIED' 的错误，主循环将其作为普通工具失败回传模型换方案，不终止整轮任务；
+// - 没有活动任务 job（如后台游离子代理脱离主任务后还想写盘/跑命令）直接拒绝，不裸放。
+function makeJobApprover(jobArg){
+ return (detail,signal)=>new Promise((resolve,reject)=>{
+  // 后台子代理可能在主 job 收工后仍需审批：优先回落到当前仍活跃的全局 job 弹窗，无活跃任务才 fail-closed 拒绝
+  const j=(jobArg&&!jobArg.done)?jobArg:(job&&!job.done?job:null)
+  if(!j){reject(Object.assign(Error('当前没有可接收审批的活跃主任务，已按安全策略拒绝'),{code:'DENIED'}));return}
+  j.decisions??=[]
+  const sig=signal||new AbortController().signal
+  if(sig.aborted){reject(Object.assign(Error('已中止'),{name:'AbortError'}));return}
+  const item={fn:ok=>{
+   const i=j.decisions.indexOf(item);if(i>=0)j.decisions.splice(i,1)
+   sig.removeEventListener('abort',abort)
+   if(!ok||j.paused||(j.updates&&j.updates.length))reject(Object.assign(Error('操作未获批准，未执行'),{code:'DENIED'}));else resolve(true)
+  }}
+  const abort=()=>{
+   const i=j.decisions.indexOf(item);if(i>=0)j.decisions.splice(i,1)
+   reject(sig.reason||Object.assign(Error('已中止'),{name:'AbortError'}))
+  }
+  sig.addEventListener('abort',abort,{once:true})
+  j.decisions.push(item)
+  show(detail+`\n仅本次：/allow 同意 · /deny 拒绝${j.decisions.length>1?`（待批 ${j.decisions.length} 项）`:''}`)
+ })
 }
 function format(m){
  if(term.ttty){
@@ -291,6 +349,9 @@ function feishuAskText(p){
 }
 const feishu=createFeishuBot({
  ...(process.env.WK_FEISHU_CONFIG?{configFile:process.env.WK_FEISHU_CONFIG}:{}),
+ // 权限前置到机器人入口（P1-7）：黑名单用户在 remember/current 改写之前就被拦截，只定向收到拒绝回复
+ accessCheck:m=>checkAccess(accessCfg,{source:'feishu',id:m.openId,chatId:m.chatId,text:m.text}),
+ onReject:async(m,acc)=>{try{await feishu.push('⛔ 权限拒绝：'+(acc.reason||'无权限'),m.target,m.group)}catch(e){noteInternalError('发送飞书拒绝回复',e)}},
  // 界面只收一行状态，SDK 的 [info] 与模块内部日志全进内存，不盖界面、不回推手机
  onStatus:({state,text})=>{
   if(!['connected','reconnecting','error'].includes(state))return
@@ -331,16 +392,28 @@ let bareMode=false
 let deepMode=false
 // 进无痕前那一刻的历史快照：直接退出时用它回滚（当草稿纸撕了），/promote 转正才留。
 let bareSnapshot=null
+// 长期记忆已彻底切换为腾讯 Hy-Memory 官方 SDK（src/hy-memory.mjs 驱动本地 Python server + 本地 30B 写入模型）。
+// 旧正则分域记忆已下线，不再接入运行时；写入后台串行入队，检索按本轮话题语义召回。
+const hyBridge=new HyMemoryBridge({config:hyConfig(process.env)})
+const hyRecallCache=new Map()
+let hyKnownCount=0
 function autoMemoryOff(){try{return hub.db.prepare("SELECT v FROM wk_pref WHERE k='auto_memory'").get()?.v==='off'}catch{return false}}
 function autoRemember(text,r=room){
- if(bareMode)return null
- if(autoMemoryOff())return null
- try{
-  const res=captureMemory(mem,String(text||''),{room:r,project:root})
-  const items=[...res.added,...res.replaced]
-  if(items.length)show('  └ 已记住：'+items.map(x=>x.text).join('；').slice(0,140))
-  return res
- }catch(e){show('  └ 自动记忆失败：'+e.message);return null}
+ if(bareMode || !hyBridge.cfg.enabled || autoMemoryOff())return null
+ const clean=String(text||'').trim()
+ if(!clean)return null
+ hyBridge.addAsync(clean,{userId:hyBridge.cfg.userId}).then(res=>{
+  if(res?.ok){hyBridge.list({limit:1}).then(l=>{hyKnownCount=l.total}).catch(()=>{})}
+ })
+ return {queued:true}
+}
+async function prefetchMemory(r,query){
+ if(bareMode || !hyBridge.cfg.enabled){hyRecallCache.set(r,'');return ''}
+ const q=String(query||'').trim()
+ if(!q)return hyRecallCache.get(r)||''
+ const block=await hyBridge.recallText(q,{maxChars:1500,timeoutMs:3000})
+ hyRecallCache.set(r,block||'')
+ return block||''
 }
 function steerInto(text,source='终端'){
  const r=room,t=String(text||'').trim()
@@ -350,7 +423,8 @@ function steerInto(text,source='终端'){
  autoRemember(t,r)
  const pendingHere=currentRoomQuestions(r)[0]
  if(pendingHere){
-  feedbackHub.interject(t,source==='网页'?'web':'terminal')
+  // 只终结当前房间 r 的待答提问，绝不跨房间串台（P1-14）
+  feedbackHub.interject(t,source==='网页'?'web':'terminal',r)
   userPost(r,'*',t,{kind:'turn'})
   show('  └ 插话已直接发给加菲猫，当前提问等待已解除')
   return true
@@ -412,7 +486,8 @@ function agent(ep,name,r){
    const edit=/^结尾改成[：:]?\s*(.+)$/.exec(m.body)
    const lane=job?.room===r&&job.streams?.get(name)
    if(edit&&lane)lane.ending=edit[1]
-   else state.notes.push(m.body)
+   else if(job&&job.room===r&&job.type==='模型'&&!job.done)job.updates.push(m.body) // 活跃模型任务直接进 updates 队列，下一轮 agent-loop 真正消费
+   else state.notes.push(m.body) // 无活跃任务时暂存，下次 run() 启动首轮前注入 j.updates
    state.filter=m.body.replace(/^(\/filter|过滤)\s*/,'').trim()
    api.mark(m.id,'applied')
    if(opts.ack!==false)post('*',`已切换到补充要求：${m.body}`,{kind:'turn'})
@@ -487,7 +562,7 @@ function resumeSession(id){
  if(job||person.jobs.activeTasks().length)return show('有任务在运行，先 /stop 再恢复会话')
  sessions.setActive(s.room,id)
  const msgs=sessions.transcript(id,60)
- history.set(scopeKey(s.room),msgs.filter(m=>m.role==='user'||m.role==='assistant').slice(-Math.max(2,2*(ctxConfig.recentTurns??4))).map(m=>({role:m.role,content:m.content})))
+ history.set(scopeKey(s.room),msgs.filter(m=>m.role==='user'||m.role==='assistant').slice(-historyCap()).map(m=>({role:m.role,content:m.content})))
  if(s.room!==room)switchTo(s.room);else term.resetStreams()
  // 切会话先清屏：两段会话的正文叠在同一屏上，谁也分不清哪句属于谁
  try{term.resetView?.()}catch{}
@@ -560,8 +635,8 @@ function forkFrom(it,ctx){
  let id
  try{id=sessions.fork(ctx.sid,cut,{title:sessions.titleOf(it.text)})}catch(e){return show('分叉失败：'+e.message)}
  sessions.setActive(src.room,id)
- const cap=Math.max(2,2*(ctxConfig.recentTurns??4))
- history.set(scopeKey(src.room),sessions.history(id,60).slice(-cap))
+ const cap=historyCap()
+ history.set(scopeKey(src.room),sessions.history(id,cap*2).slice(-cap))
  if(src.room!==room)switchTo(src.room);else term.resetStreams()
  term.setDraft(it.text)
  const kept=sessions.get(id).messages,dropped=ctx.msgs.length-cut
@@ -642,12 +717,18 @@ async function run(type,arg,opts={}){
    j.startedAt=Date.now()
    uiTokens=0;uiEst=false;uiStreaming=false // 每个任务从零累计，别把上一轮的用量带进新任务
    try{term.beginRun?.(j.startedAt)}catch{}
-   j.updates=[]
+   j.updates=(a.state?.notes?.splice(0)||[]) // 离线期收到的补充要求在此真正注入首轮 updates，不再是死信
    j.endWait=thinking(r)
    const prior=history.get(scopeKey(r))||[]
    const localPol={...ctxConfig,rules:rulesFor(hub.db,r),layers:{...roomLayers(hub.db,r),...ctxConfig.layers}}
    const lens=unveil(arg,prior,r==='私聊'?path.join(homeDir,'reflection'):null)
-   await readyMcp;const guiding=guideMode(process.env.WK_MODEL,modelCfg);const bareCtx=bareMode?{...localPol,softCapTokens:BARE_SOFT_CAP}:localPol;const deepTools=deepMode?filterDeepTools(TOOL_SPECS):null;const text=await runAgent({root,prompt:arg,generate:ollama(()=>process.env.WK_MODEL||''),toolList:deepTools??(guiding?filterGuideTools(TOOL_SPECS):undefined),permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,scope:()=>accessCfg.scope,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:deepMode?DEEP_MAX_ROUNDS:(+(process.env.WK_MAX_ROUNDS||500)||500),minDeepChars:deepMode?DEEP_MIN_CHARS:undefined,expansionNudge:deepMode?DEEP_EXPANSION_NUDGE:'',identity:identityFor({bare:bareMode,profile:r==='私聊'?person.profile():'你是加菲猫，群聊助理。',memory:bareMode?'':recall(r),guide:guiding?GUIDE_SYSTEM:''})+(deepMode?'\n'+DEEP_SYSTEM:''),history:lens.history,updates:j.updates,context:bareCtx,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{if(!bareMode&&(built?.plan?.compressed||built?.plan?.triggered))recordCompression(hub.db,built.plan,{room:r})},onUsage:reportUsage,
+   if(!bareMode&&hyBridge.cfg.enabled)await prefetchMemory(r,arg)
+   await readyMcp;const guiding=guideMode(process.env.WK_MODEL,modelCfg);const bareCtx=bareMode?{...localPol,softCapTokens:BARE_SOFT_CAP}:localPol;const deepTools=deepMode?filterDeepTools(TOOL_SPECS):null;const meta=await runAgent({root,prompt:arg,returnMeta:true,memoryText:bareMode?'':recall(r),evolution:mainEvolution,generate:ollama(()=>process.env.WK_MODEL||''),tools:deepTools??(guiding?filterGuideTools(TOOL_SPECS):undefined),permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,scope:()=>accessCfg.scope,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:deepMode?DEEP_MAX_ROUNDS:(+(process.env.WK_MAX_ROUNDS||500)||500),minDeepChars:deepMode?DEEP_MIN_CHARS:undefined,expansionNudge:deepMode?DEEP_EXPANSION_NUDGE:'',identity:identityFor({bare:bareMode,profile:r==='私聊'?person.profile():'你是加菲猫，群聊助理。',memory:'',guide:guiding?GUIDE_SYSTEM:''})+(deepMode?'\n'+DEEP_SYSTEM:''),history:lens.history,updates:j.updates,context:bareCtx,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{
+     const plan=built?.plan
+     if(bareMode||!plan?.compressed)return // 只在真实预算压缩发生时写压缩库与提示，triggered 但未发生降级/丢弃不写
+     recordCompression(hub.db,plan,{room:r})
+     compactUi(plan,built,r)
+    },onUsage:reportUsage,
     askUser:async(q,sig)=>{
      const res=await feedbackHub.ask(q,{signal:sig,room:r,timeoutMs:+(process.env.WK_ASK_TIMEOUT_MS||600000)||600000})
      if(Array.isArray(res.answers))for(const a of res.answers)j.askAnswers.push(`${a.question} → ${a.skipped?'（跳过）':(a.other||a.answer)}${a.notes?`（见解：${a.notes}）`:''}`)
@@ -695,26 +776,13 @@ async function run(type,arg,opts={}){
      else if(actor==='进度'){if(term.ttty)term.progress(body,job?`task:${job.id}`:'task');else show(body)}
      else if(actor==='状态'&&(!term.ttty||body.startsWith('工具失败')))hub.stream(r,actor,body)
     },
-    approve:(detail,signal)=>new Promise((resolve,reject)=>{
-     // 队列而非单槽：并发 web_fetch / exec_command 同时弹审批时，后一个不能覆盖前一个，
-     // 否则先到达的 Promise 永远悬着直到超时，且 /allow 会报「没有待授权操作」。
-     j.decisions??=[]
-     const item={fn:ok=>{
-      signal.removeEventListener('abort',abort)
-      if(!ok||j.paused||j.updates.length)reject(Object.assign(Error('操作未获批准，未执行'),{code:'DENIED'}));else resolve()
-     }}
-     const abort=()=>{
-      const i=j.decisions.indexOf(item);if(i>=0)j.decisions.splice(i,1)
-      reject(signal.reason)
-     }
-     signal.addEventListener('abort',abort,{once:true})
-     j.decisions.push(item)
-     show(detail+`\n仅本次：/allow 同意 · /deny 拒绝${j.decisions.length>1?`（待批 ${j.decisions.length} 项）`:''}`)
-    })})
-   signal.throwIfAborted();j.endWait();a.post('*',text,{kind:'turn'})
+    approve:makeJobApprover(j)})
+   const text=meta.text;signal.throwIfAborted();j.endWait();a.post('*',text,{kind:'turn'})
    try{lens.finish()}catch{show('解蔽记录未保存')}
    const extraUser=[...j.interjections.map(t=>({role:'user',content:t})),...(j.askAnswers.length?[{role:'user',content:'【本轮用户拍板记录】\n'+j.askAnswers.join('\n')}]:[])]
-   history.set(scopeKey(r),[...prior,{role:'user',content:arg},...extraUser,{role:'assistant',content:text}].slice(-Math.max(2,2*(ctxConfig.recentTurns??4))))
+   // 本轮若在 loop 内做过真摘要，就把摘要+本轮干净问答存回主历史，下一轮不再拿同一段旧历史重复烧摘要 token
+   const compactedHist=meta.compacted?meta.messages.slice(1).filter(m=>(m.role==='user'&&!m.tool&&!m.imageBlock&&typeof m.content==='string')||(m.role==='assistant'&&!m.tool_calls&&typeof m.content==='string'&&m.content.trim())).map(m=>({role:m.role,content:m.content})):[]
+   history.set(scopeKey(r),(compactedHist.length?compactedHist:[...prior,{role:'user',content:arg},...extraUser,{role:'assistant',content:text}]).slice(-historyCap()))
    if(j.feishuTargets?.length)await sendFeishuText(feishu,text,j.feishuTargets).catch(()=>{})
   }
   if(room===r&&type==='读文件')term.activity(key,'读取完成','done')
@@ -765,16 +833,21 @@ term.waitLabel=()=>{
 // 统一上下文装配：设置（文件→SQLite 覆盖）、按层规则与单条覆盖；每次请求前过滤/预算/压缩，压缩记录只追加。
 ensureContextTables(hub.db)
 let ctxConfig={...loadContextConfig(hub.db)}
-function recall(r){return memoryCtx(mem,{root,room:r,member:'加菲猫'})}
-function builtContext(r,{system,messages,policy={},window,reason='chat',revoked=new Set(),reload}={}){
- const cfg={...ctxConfig}
- const layers={...roomLayers(hub.db,r),...ctxConfig.layers}
- const rules=rulesFor(hub.db,r)
- const filtered=revoked?.size?messages.filter(m=>!m.sourceIds?.some(id=>revoked.has(id))):messages
- const built=buildContext({system,messages:filtered,context:cfg,policy:{...policy,rules,layers,reload,source:reason},window:window??cfg.windowTokens,reason})
- if(built.plan?.compressed||built.plan?.triggered)recordCompression(hub.db,built.plan,{room:r})
- return built
+// 跨轮历史不再只留 recentTurns*2=8 条：至少保留 64 条，具体塞多少交给 buildContext 的 token 预算裁决（P0-2）
+const historyCap=()=>Math.max(64,8*(ctxConfig.recentTurns??4))
+function recall(r){return hyRecallCache.get(r)||''}
+// 压缩提示：本地裁剪是毫秒级的，不喊"正在"，只留一条痕；一轮最多一条，且只在当前房间露脸。
+function compactUi(plan,built,roomName){
+ if(roomName!==room)return
+ try{
+  const note=compactNote(plan)
+  if(note)term.separator(note.text,{tone:note.tone})
+  const lim=Number(built?.meta?.limit)||0,used=Number(built?.meta?.used)||0
+  if(lim>0)term.setCompactNote(compactBadge(Math.round(used/lim*100)))
+  if(note&&!compactSeen){compactSeen=true;const hint=firstTimeHint(false);if(hint)show('  └ '+hint)}
+ }catch{}
 }
+let compactSeen=false
 const person=studio({sharedMcp:mcp,semantic:true,db:hub.db,root,roster:ROSTER,generate:(process.env.WK_MODEL||execModel(modelCfg))?execGenerate():null,
  generateFor:(n,t,model)=>(process.env.WK_MODEL||execModel(modelCfg))?ollama(model||execName):null,
  maxCalls:+(process.env.WK_MAX_CALLS||32)||32,
@@ -783,8 +856,8 @@ const person=studio({sharedMcp:mcp,semantic:true,db:hub.db,root,roster:ROSTER,ge
   rulesFor:r=>rulesFor(hub.db,r),
   forRoom:r=>({layers:roomLayers(hub.db,r),rules:rulesFor(hub.db,r)}),
  },
- memoryBlock:ctx=>memoryCtx(mem,{root,project:ctx.project??root,room:ctx.room,member:ctx.actor,task:ctx.task}),
- onContext:ev=>{const built=ev?.built??ev;if(built?.plan?.compressed||built?.plan?.triggered)recordCompression(hub.db,built.plan,{room:ev?.room??room})},
+ memoryBlock:ctx=>bareMode?'':recall(ctx.room||room),
+ onContext:ev=>{const built=ev?.built??ev;if(built?.plan?.compressed)recordCompression(hub.db,built.plan,{room:ev?.room??room})},
  send:(r,n,text)=>channel(r).members[n].post('*',text),
  notify:(r,text)=>{if(!closed&&(!term.ttty||text.includes('→')||text.includes('Weekend-')))show(r===room?text:`${r} · 有进展，/inbox 查看`)},
  delta:(r,actor,text)=>hub.stream(r,actor,text),host:()=>hostTools})
@@ -822,21 +895,25 @@ const hostTools={
   throw Error('未知成员操作')
  },
  async delegate(q,signal){
-  const name=q.name
-  if(!person.roles.has(name)&&name!=='加菲猫')throw Error('子代理不存在：'+name+'，先创建')
+  // P0-6 修复：delegate 不再用主模型无工具空口写「已完成」，改走 agents.spawn → runWorker 真底座模型 + 工具循环 + 权限审批
+  const name=String(q.name||'').trim()
+  const builtinType=/^(乔恩|jon)$/i.test(name)?'jon':(/^(欧迪|odie)$/i.test(name)?'odie':null)
+  if(!builtinType&&!person.roles.has(name)&&name!=='加菲猫')throw Error('子代理不存在：'+name+'（内置搭档：欧迪=跑腿执行、乔恩=反思审查；自建帮手先创建）')
   const role=name==='加菲猫'?person.profile():(person.roles.get(name)||'直接交付结果。')
-  const gen=ollama(()=>process.env.WK_MODEL||'')
-  const answer=await gen([
-   {role:'system',content:`你是${name}。${role}\n你是被主代理委派的独立子代理：上下文独立，直接完成任务并交付结果，不要反问。`},
-   {role:'user',content:q.task}
-  ],signal)
-  const text=String(answer?.content??answer).trim()
-  if(!text)throw Error('子代理未返回内容')
-  return `子代理 ${name} 交付：\n${text}`
+  const prompt=builtinType?String(q.task||''):(`你是${name}。${role}。\n你是被主代理委派的独立子代理：上下文独立，使用工具真实完成任务并交付结果，不要反问。\n\n任务：${q.task}`)
+  const t=agents.spawn({description:builtinType?(builtinType==='jon'?'乔恩复盘':'欧迪执行')+'：'+String(q.task||'').slice(0,10):`委派-${name}`,prompt:`你是${name}。${role}\n你是被主代理委派的独立子代理：上下文独立，使用工具真实完成任务并交付结果，不要反问。\n\n任务：${q.task}`,
+   name,subagentType:builtinType||'custom',runInBackground:true,notify:false,maxTurns:+(process.env.WK_MAX_ROUNDS||16)||16,signal:signal||undefined})
+  const done=await t.done
+  if(done.state!=='completed')throw Error(`子代理执行未完成（${done.state}）：${done.error||'未返回结果'}`)
+  return `子代理 ${name} 交付：\n${done.result}`
  },
  agent(q,signal){
-  const t=agents.spawn({description:q.description,prompt:q.prompt,subagentType:q.subagent_type||'general',name:q.name||null,
-   fork:q.fork===true,isolation:q.isolation||null,runInBackground:q.run_in_background!==false,tools:TOOL_SPECS,...(q.cwd?{cwd:q.cwd}:{})})
+  // 不传 subagent_type 时按工具描述走 Fork（继承父上下文），不再硬塞 'general' 让 Fork 恒为 false（P1-16）
+  const subagentType=q.subagent_type??(/^乔恩$|^欧迪$/i.test(String(q.name||''))?String(q.name):null)
+  const fork=q.fork===true||!subagentType
+  const parent=q._parent&&Array.isArray(q._parent.messages)?{messages:q._parent.messages,system:''}:(fork?{messages:[{role:'user',content:String(q.prompt||'')}],system:''}:undefined)
+  const t=agents.spawn({description:q.description,prompt:q.prompt,subagentType,name:q.name||null,
+   fork,parent,isolation:q.isolation||null,runInBackground:q.run_in_background!==false,tools:TOOL_SPECS,signal:signal||undefined,...(q.cwd?{cwd:q.cwd}:{})})
   if(t&&typeof t.then==='function')return t.then(x=>x.state==='completed'?`子代理完成（${x.id}）：\n${x.result}`:`子代理${x.state}（${x.id}）：${x.error||''}`)
   return `已派发 ${t.id}（${t.kind}，${t.description}），后台执行中，完成后以 task-notification 回传`
  },
@@ -852,18 +929,18 @@ const hostTools={
   const args=typeof q.args==='string'?q.args.trim():''
   const line=canonical('/'+a.cmds[0])+(args?' '+args:'')
   const prev=capture;capture=[]
-  try{await dispatch(line);return capture.join('\n').trim()||('已执行 /'+a.cmds[0])}
+  // 标记来源为 model 而不是默认 terminal：dispatch 内仅终端开放的命令（/video /swarm /access 等）与权限审批不会被模型伪装绕过
+  try{await dispatch(line,{source:'model'});return capture.join('\n').trim()||('已执行 /'+a.cmds[0])}
   finally{capture=prev}
  }
 }
 const modes=new Modes({rulesDir:process.env.WK_RULES_DIR||fileURLToPath(new URL('./rules/',import.meta.url)),db:hub.db,generate:process.env.WK_MODEL?ollama(()=>process.env.WK_MODEL||''):null,root})
 const scenes=SceneStore(hub.db)
-const mem=memory({db:hub.db,dir:path.join(homeDir,'memory')})
 const caps=abilities({db:hub.db,dir:root})
 const arts=artifacts(hub.db)
 const programDir=fileURLToPath(new URL('.',import.meta.url))
 let _adapt=null
-const getAdapt=()=>_adapt??(_adapt=createAdapt({db:hub.db,dir:homeDir,memory:mem,abilities:caps}))
+const getAdapt=()=>_adapt??(_adapt=createAdapt({db:hub.db,dir:homeDir,memory:null,abilities:caps}))
 const cfgPaths=()=>resolvePaths({home:typeof dir==='string'?dir:path.join(homedir(),'.weekend'),projectRoot:root,programDir})
 // 审批等级：优先 config 的 permissions.mode；四分目录冲突时降级到项目数据目录，重启不丢。
 const APPROVAL_FALLBACK=path.join(homeDir,'approval_mode.json')
@@ -903,21 +980,44 @@ function approvalPick(arg=''){
 function switchModelTo(next,{persist=true}={}){
  const cur=process.env.WK_MODEL||''
  if(!next||/\s/.test(next)){show('模型名不能带空格：/model claude-opus-5-5');return false}
- // 先改 env 再校验：远程实例的 model 是 getter，读的就是这个 env
+ // 先改 env 让校验跑一遍；任何持久化失败都整体回滚 env 与文件，杜绝「当前会话跑 B、重启回 A」（P1-25）
  process.env.WK_MODEL=next
  try{ollama(next)}catch(e){process.env.WK_MODEL=cur;show('切不了：'+e.message);return false}
  let saved=false
- // --temp：只改这一次会话，不动 模型.txt。贵模型临时看一眼，不该变成下次开机就烧钱。
+ const cfgNext=setMain(modelCfg,next)
  if(persist&&process.env.WK_REMOTE){
+  const p=fileURLToPath(new URL('./模型.txt',import.meta.url))
+  let prevText=''
   try{
-   const p=fileURLToPath(new URL('./模型.txt',import.meta.url))
-   const out=writeModelName(readFileSync(p,'utf8'),next)
-   if(out){writeFileSync(p,out,'utf8');saved=true}
-  }catch{}
+   prevText=readFileSync(p,'utf8')
+   const out=writeModelName(prevText,next)
+   if(!out)throw Error('模型.txt 找不到第三个非空行，未写入')
+   writeFileSync(p,out,'utf8')
+   // models.json 写失败必须连 模型.txt 与 env 一起回滚，不能留下半套持久状态
+   if(!saveModelConfig(MODEL_CFG_FILE,cfgNext)){
+    try{writeFileSync(p,prevText,'utf8')}catch(e){noteInternalError?.('回滚模型.txt失败',e)}
+    process.env.WK_MODEL=cur
+    show('持久切换失败：models.json 写入被拒，已回滚当前模型为 '+(cur||'原模型'))
+    return false
+   }
+   modelCfg=cfgNext
+   saved=true
+  }catch(e){
+   try{if(prevText)writeFileSync(p,prevText,'utf8')}catch{}
+   process.env.WK_MODEL=cur
+   show('持久切换写回失败，已回滚当前模型为 '+(cur||'原模型')+'：'+String(e.message||e).slice(0,80))
+   return false
+  }
+ }else if(persist){
+  // 非远程本地会话切主力也同步标签，保证界面 tags 与 main 一致
+  saveModelCfg(cfgNext)
  }
- // 持久切换同时改「主力」：models.json 的 main 决定开机用谁，两个真相源不能各说各话。
- if(persist&&saved)saveModelCfg(setMain(modelCfg,next))
- try{term.renderInput()}catch{}
+ // 切换模型同步刷新上下文窗口估算（小窗模型不再按 128k 硬塞）；显式 WK_WINDOW_TOKENS 环境变量不强行覆盖 env
+ try{
+  const nextWin=windowForModel(next,Number(ctxConfig.windowTokens)||128000)
+  if(hub?.db){saveContextConfig(hub.db,{windowTokens:nextWin});ctxConfig=loadContextConfig(hub.db)}
+ }catch(e){noteInternalError('切换模型更新窗口失败',e)}
+ try{term.renderInput()}catch(e){noteInternalError('切换模型刷新输入框失败',e)}
  const tag=tagOf(modelCfg,next)
  const price=priceOf(next)
  const money=price?`（$${price.in}/$${price.out} 每百万）`:''
@@ -1045,12 +1145,25 @@ function compactStatus(r){
   `- **当前压缩要求**：${ctxConfig.compactInstruction||'（默认：保留关键需求、决策、改动文件、报错原因与待办）'}`,
   `- **自动压缩**：${ctxConfig.autoCompact?'开启':'关闭'} · 触发水位 ${ctxConfig.autoCompactPct}%（窗口估算 ${ctxConfig.windowTokens} tokens）`,
   `- **本频道可压缩上下文**：${msgs.length} 条消息 · 估算 ${conversationTokens(msgs)} tokens`,
-  '- **用法**：`/yasuo` 立即压缩（同 `/compact`）· `/yasuo 压缩时保留…` 保存要求并立即压缩 · `/yasuo set 要求` 只存要求',
+  '- **用法**：`/yasuo` 立即压缩（同 `/compact`）· `/yasuo 压缩时保留…` 保存要求并立即压缩 · `/yasuo set 要求` 只存要求 · `/yasuo log` 看最近十次',
  ].join('\n')
+}
+// 最近十次压缩：什么时候、多少到多少、谁干的。压缩记录只追加，这里只读。
+function compactLog(r){
+ const rows=recentCompressions(hub.db,r,10)
+ if(!rows.length)return show('这个频道还没有压缩记录。自动压缩自己会记一笔，手动敲 `/yasuo` 也会记')
+ const lines=['### 上下文压缩 · 最近十次']
+ for(const x of rows){
+  let extra=0
+  try{extra=Number(JSON.parse(x.plan||'{}').summaryChars)||0}catch{}
+  lines.push('- `'+logLine({at:x.at,beforeTokens:x.before_tokens,afterTokens:x.after_tokens,source:x.source,summaryChars:extra})+`  \`${x.reason||''}\``)
+ }
+ return show(lines.join('\n'))
 }
 async function manualCompact(r,raw){
  const input=String(raw||'').trim()
  if(input==='status')return show(compactStatus(r))
+ if(input==='log')return compactLog(r)
  if(input==='set'||input.startsWith('set ')){
   const body=input.slice(4).trim()
   if(!body)throw Error('用法：/yasuo set <压缩要求>')
@@ -1068,10 +1181,16 @@ async function manualCompact(r,raw){
  if(!sourceMsgs.length)return show('当前频道还没有可压缩的对话上下文。先聊几轮，或用 `/resume` 恢复历史后再敲 `/yasuo`\n\n'+compactStatus(r))
  show(`正在压缩当前上下文（${sourceMsgs.length} 条消息）…`)
  let res
- try{res=await compactMessages({messages:sourceMsgs,instruction,keepFirst:0})}
+ // 手动压缩支持取消：当前房间有活跃任务时跟随其 signal（/stop 可中断压缩 HTTP），并保留消息完整字段
+ const mCtrl=new AbortController()
+ const outerSig=job?.room===r?job.ctrl?.signal:null
+ const linkAbort=()=>{try{mCtrl.abort(outerSig.reason)}catch{mCtrl.abort()}}
+ if(outerSig){if(outerSig.aborted)linkAbort();else outerSig.addEventListener('abort',linkAbort,{once:true})}
+ try{res=await compactMessages({messages:sourceMsgs,instruction,keepFirst:0,signal:mCtrl.signal})}
  catch(e){return show(`压缩失败，现有上下文未改动：${e.message}\n\n`+compactStatus(r))}
+ finally{outerSig?.removeEventListener('abort',linkAbort)}
  if(res.skipped||!res.summary)return show(`未执行压缩：${res.skipped}${saved?'（压缩要求已保存）':''}\n\n`+compactStatus(r))
- history.set(scopeKey(r),res.messages.map(m=>({role:m.role,content:typeof m.content==='string'?m.content:JSON.stringify(m.content)})))
+ history.set(scopeKey(r),res.messages.map(m=>({...m,content:typeof m.content==='string'?m.content:JSON.stringify(m.content)})))
  recordCompression(hub.db,{reason:'manual',source:'yasuo',at:Date.now(),beforeTokens:res.beforeTokens,afterTokens:res.afterTokens,triggerPct:ctxConfig.triggerPct,targetPct:ctxConfig.targetPct,summaryChars:res.summary.length},{room:r})
  const cutPct=res.beforeTokens>0?Math.max(0,Math.round((1-res.afterTokens/res.beforeTokens)*100)):0
  return show([
@@ -1105,7 +1224,13 @@ function messageMenu(){
  panel(term,[['引用',()=>term._onData('\x12')],['回复',()=>term.action('/reply ')],['纠正',()=>term.action('/correct ')],['交接',()=>term.action('/give ')],['分岔',()=>term.action('/fork ')],['活动详情',()=>line('/details')],['附件',()=>term.action('/attach ')],['切换频道',()=>term.action('/join ')]].map(([label,run])=>({label,run})))
 }
 term.on('messageMenu',messageMenu);term.on('cardMenu',answerMenu)
-agents.onNotify=xml=>{if(!closed&&!job)show(xml)}
+agents.onNotify=xml=>{
+ if(closed||job)return
+ const id=/<task-id>([^<]+)<\/task-id>/.exec(xml)?.[1],t=id?agents.get(id):null
+ if(t?._cardDone)return
+ const body=(/<result>([\s\S]*?)<\/result>/.exec(xml)?.[1]||'').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&').trim()
+ if(body)show((t?._roleLabel||t?.name||'子代理')+'交差：\n'+body.slice(0,600))
+}
 term.attachPath=text=>line('/attach '+text)
 // 待办勾选的目标状态词（/plan 里既认 /plan 1 done 也认 /plan done 1）
 const STATES=new Set(['done','doing','todo','del'])
@@ -1426,6 +1551,12 @@ s=s.trim();if(!s)return term.prompt()
   const rule=parseCompressRule(s);if(rule){addRule(hub.db,room,rule);return show('压缩规则：'+JSON.stringify(rulesFor(hub.db,room))+' · /settings clear 撤销')}
  }
  if(!cmd.startsWith('/')){
+  const buddyM=/^(?:交给|派给|让)?(乔恩|欧迪)(?:去查|去办|去|来|负责|帮忙|反思一下|复盘一下)?[：: ]*(.+)$/.exec(s)
+  if(buddyM&&buddyM[2].trim()){
+   const who=buddyM[1],taskText=buddyM[2].trim()
+   const t=agents.spawn({description:who+'：'+taskText.slice(0,10),prompt:taskText,name:who,subagentType:who==='乔恩'?'jon':'odie',runInBackground:true,notify:true,maxTurns:+(process.env.WK_MAX_ROUNDS||16)||16})
+   return show('已派 '+who+'（'+t.id+'）去办：'+taskText.slice(0,60)+'\n后台跑着，当前动作在上方任务行；交差卡会直接贴到主屏，结果也会带进下一轮对话。')
+  }
   const goalSet=/^(?:目标|今晚目标|本周目标|这周目标|今天目标)[：:]\s*(.+)$/.exec(s)
   if(goalSet){goals.create(room,goalSet[1]);return show(goals.render(room))}
   if(goals.view(room)){
@@ -1442,14 +1573,12 @@ s=s.trim();if(!s)return term.prompt()
    }
    const pl=/^(?:计划|待办|加一步|加个步骤)[：:]?\s*(.+)$/.exec(s)
    if(pl){goals.setPlan(room,pl[1]);return show(goals.render(room))}
-   if(/交给乔恩|欧迪去查/.test(s))return show('记下了：这步外派。真正派活走 @成员 或 /helper 建成员；目标不假装已交差\n'+goals.render(room))
   }
  }
  if(cmd==='/doctor'){
   const checks=[]
   checks.push(`Node ${process.version}（需 ≥24）${Number(process.versions.node.split('.')[0])>=24?'✓':'✗'}`)
   checks.push(`SQLite ${typeof hub.db.prepare==='function'?'可用':'不可用'}`)
-  checks.push(`node-pty ${await import('node-pty').then(()=>'可用').catch(()=>'缺失')}`)
   try{const probe=path.join(typeof dir==='string'?dir:fileURLToPath(dir),'.wk-doctor');mkdirSync(dir,{recursive:true});const {writeFileSync,unlinkSync}=await import('node:fs');writeFileSync(probe,'x');unlinkSync(probe);checks.push(`WK_HOME 可写 ✓`)}catch(e){checks.push(`WK_HOME 不可写 ✗ ${e.message}`)}
   try{const st=statfsSync(typeof dir==='string'?dir:fileURLToPath(dir));checks.push(`磁盘剩余 ${(st.bavail*st.bsize/2**30).toFixed(1)} GiB`)}catch{checks.push('磁盘剩余 未知')}
   checks.push(process.env.WK_MODEL?`模型 ${process.env.WK_MODEL}（${process.env.WK_REMOTE?"远程 API":"本地 Ollama"}，连通性用 /ask 实测）`:'模型 未配置（离线记录模式）')
@@ -1483,7 +1612,7 @@ s=s.trim();if(!s)return term.prompt()
   if(sub==='recent'){const items=ad.recent();return show(items.map(x=>`${x.id} ${x.level} ${x.kind} ${x.name} · ${x.state} · 证据 ${x.evidence.events.length} 条 / ${x.evidence.tests.length} 项测试${x.evidence.failed.length?' · 失败:'+x.evidence.failed.join(','):''}`).join('\n')||'还没有学习记录')}
   if(sub==='gaps')return show(JSON.stringify(ad.gaps({task:a[0]})))
   if(sub==='observe'){const o=ad.observe({outcome:a[0],task:a[1]||'default',text:a.slice(2).join(' ')});return show('已观察 '+o.id+' · '+o.outcome)}
-  if(sub==='learn'){const [task,...tail]=a,[text,ce]=tail.join(' ').split('|');const r=ad.learn({task,text:text.trim(),counterexample:ce?.trim()});return show(`学习 ${task}：缺口 ${r.gap?.id??'无'} · 记忆 ${r.mem.id} · 候选 ${r.cand.id} · 验证 ${r.validation.pass?'通过':'未通过'}`)}
+  if(sub==='learn'){const [task,...tail]=a,[text,ce]=tail.join(' ').split('|');try{const r=ad.learn({task,text:text.trim(),counterexample:ce?.trim()});return show(`学习 ${task}：缺口 ${r.gap?.id??'无'} · 记忆 ${r.mem?.id||'无'} · 候选 ${r.cand.id} · 验证 ${r.validation.pass?'通过':'未通过'}`)}catch(e){return show('自适配学习暂不可用：'+(e?.message||e))}}
   if(sub==='evidence')return show(JSON.stringify(ad.evidence(a[0])))
   if(sub==='active')return show(ad.active().map(x=>x.id+' '+x.level+' '+x.name).join('\n')||'没有生效中的适配')
   if(sub==='revoke'){const r=ad.revoke(a[0],{actor:'user',reason:a.slice(1).join(' ')||'用户撤回'});return show('已撤回 '+r.id+'（'+r.state+'）')}
@@ -1512,41 +1641,79 @@ s=s.trim();if(!s)return term.prompt()
  if(cmd==='/memory'){
   const [sub,...a]=rest
   const text=a.join(' ')
-  if(!sub||sub==='status'){
-   const st=memoryStats(mem),rows=mem.query({project:root,room})
-   return show(`自动记忆：${autoMemoryOff()?'关闭':'开启'} · 已确认 ${st.active} 条（候选 ${st.candidate} 条）\n`+
-    (rows.map(r=>`[${r.domain}] ${r.text}（${r.source} · v${r.version}）`).join('\n')||'还没有已确认记忆；直接说「记住：…」「以后不要…」会自动入库'))
+  try{
+   if(!sub||sub==='status'){
+    const modeTxt=hyBridge.cfg.mode==='lite'?'lite 纯向量':(hyBridge.cfg.mode==='ultra'?'ultra 全认知图':'pro 抽取+冲突消解')
+    let out=`长期记忆（Hy-Memory · ${modeTxt}）· 自动捕获：${autoMemoryOff()?'关':'开'} · 写入队列：${hyBridge.queueDepth} 条 · 本轮召回：${bareMode?'无痕不注入':(recall(room)?'已注入 '+recall(room).length+' 字':'无命中')}`
+    try{
+     const {items,total}=await hyBridge.list({limit:8})
+     hyKnownCount=total
+     out+=`\n库内记忆 ${total} 条（本地模型 ${hyBridge.cfg.writerModel} · 向量 ${hyBridge.cfg.embedModel}）`
+     out+='\n'+(formatItemLines(items)||'（还没有记忆，聊天会自动抽取，或用 /memory add 原话 直接记）')
+    }catch(e){
+     out+='\n服务未就绪：'+String(e?.message||e).slice(0,160)+'\n用 /memory start 拉起本地记忆服务'
+    }
+    return show(out)
+   }
+   if(sub==='auto'){
+    if(!a[0])return show('自动记忆：'+(autoMemoryOff()?'关闭':'开启')+' · /memory auto on|off')
+    if(!['on','off'].includes(a[0]))return show('用法：/memory auto on|off')
+    hub.db.prepare("INSERT OR REPLACE INTO wk_pref VALUES('auto_memory',?)").run(a[0])
+    return show('自动记忆已'+(a[0]==='on'?'开启':'关闭')+'（Hy-Memory 后台抽取）')
+   }
+   if(sub==='start'){
+    show('  └ 正在检查/拉起本地 Hy-Memory 服务（'+hyBridge.cfg.port+' 端口）…')
+    const r=await hyBridge.ensureServer({startTimeoutMs:90000})
+    return show('Hy-Memory 服务已就绪：'+r.baseUrl+(r.started?'（本次新启动，pid '+r.pid+'）':'（复用已在运行的服务）'))
+   }
+   if(sub==='stop'){
+    const r=await hyBridge.stop()
+    return show(r.stopped?'已停止本地 Hy-Memory 服务（下次 /memory add 或 /memory start 会再拉起；聊天召回只查热服务不阻塞）':'没有由本窗口启动的记忆服务在跑')
+   }
+   if(sub==='search'){
+    if(!text)return show('用法：/memory search 关键词或一句描述（语义检索，不是死抠字面）')
+    const res=await hyBridge.search(text,{limit:10})
+    const hits=extractMemoryItems(res)
+    return show(hits.length?formatItemLines(hits,{withScore:true}):'没有搜到相关记忆（可换个说法再搜）')
+   }
+   if(sub==='add'||sub==='remember'){
+    if(!text.trim())return show('用法：/memory add 原话（或 /memory remember 原话）')
+    show('  └ 本地 30B 后台抽取中（CPU 推理约 1–2 分钟，完成后自动入库）…')
+    const r=await hyBridge.add(text)
+    if(r.ids.length)hyBridge.list({limit:1}).then(l=>{hyKnownCount=l.total}).catch(()=>{})
+    const got=r.items.length?formatItemLines(r.items):r.ids.map(id=>id.slice(0,8)+' 已写入').join('\n')
+    return show(`已写入长期记忆（耗时 ${(r.ms/1000).toFixed(1)}s）：\n`+(got||'本句未抽取出需要长期保存的事实（一次性闲聊或指令不会硬塞入库）'))
+   }
+   if(sub==='list'||sub==='ls'){
+    const {items,total}=await hyBridge.list({limit:20})
+    hyKnownCount=total
+    return show(`共 ${total} 条，显示最新 ${items.length} 条（id 前 8 位可直接用于 get/edit/forget）：\n`+(formatItemLines(items)||'（空）'))
+   }
+   if(sub==='get'){
+    if(!a[0])return show('用法：/memory get <id>')
+    const g=await hyBridge.get(a[0])
+    return show(g?JSON.stringify({id:g.memory_id||g.id,layer:g.layer||g.memory_layer,content:g.content||g.text,created_at:g.created_at,updated_at:g.updated_at},null,2):'没找到这条记忆')
+   }
+   if(sub==='edit'||sub==='update'){
+    const id=a[0],body=a.slice(1).join(' ')
+    if(!id||!body)return show('用法：/memory edit <id> 新内容')
+    await hyBridge.update(id,body)
+    return show('已更新 '+id.slice(0,8)+'：'+body.slice(0,120))
+   }
+   if(sub==='forget'||sub==='del'||sub==='delete'){
+    if(!a[0])return show('用法：/memory forget <id>（id 可用 /memory list 或 search 查看）')
+    await hyBridge.remove(a[0])
+    return show('已从长期记忆删除 '+a[0].slice(0,8))
+   }
+   if(sub==='profile'){
+    const p=await hyBridge.profile()
+    const txt=JSON.stringify(p,null,1)
+    return show('用户画像（Hy-Memory 组装）：\n'+txt.slice(0,1800)+(txt.length>1800?'\n…（已截断）':''))
+   }
+   return show(commandCard(lookup(cmd),{cols:term.cols}))
+  }catch(e){
+   return show('记忆操作失败：'+String(e?.message||e).slice(0,240))
   }
-  if(sub==='auto'){
-   if(!a[0])return show('自动记忆：'+(autoMemoryOff()?'关闭':'开启')+' · /memory auto on|off')
-   if(!['on','off'].includes(a[0]))return show('用法：/memory auto on|off')
-   hub.db.prepare("INSERT OR REPLACE INTO wk_pref VALUES('auto_memory',?)").run(a[0])
-   return show('自动记忆已'+(a[0]==='on'?'开启':'关闭'))
-  }
-  if(sub==='candidates')return show(mem.all().filter(r=>r.state==='candidate').map(r=>`${r.id} [${r.domain}] ${r.text}（${r.source}）`).join('\n')||'没有候选记忆')
-  if(sub==='apply')return show('已确认 '+mem.confirm(a[0]).id)
-  if(sub==='search'){
-   if(!text)return show('用法：/memory search 关键词')
-   const kw=text.toLowerCase()
-   const hits=recallMemory(mem,text,{root,room}).items
-   return show(hits.map(r=>`${r.id} [${r.domain}] ${r.text}（匹配 ${r.score}）`).join('\n')||'没有匹配的已确认记忆')
-  }
-  if(sub==='remember'){
-   const [dom,...words]=a,body=words.join(' ')
-   if(!dom||!body)return show('用法：/memory remember 域 原话（域：'+mem.domains.join('|')+'）')
-   const r=storeMemory(mem,[{domain:dom,text:body,source:'user',condition:{project:root,room:room==='私聊'?undefined:room}}])
-   return show('已记住 '+[...r.added,...r.replaced].map(x=>x.id+' · '+x.text).join('；')+(r.skipped.length?`；跳过 ${r.skipped.length} 条（重复或无效）`:''))
-  }
-  if(sub==='add'){const r=mem.add(a[0],a.slice(1).join(' '),{source:'user'});return show(`候选 ${r.id} · ${r.domain}，/memory confirm ${r.id} 确认`)}
-  if(sub==='confirm')return show('已确认 '+mem.confirm(a[0]).id)
-  if(sub==='why'){const w=mem.why(a[0]);return show(`${w.text}\n来源 ${w.source} · 状态 ${w.state} · v${w.version}\n条件 ${JSON.stringify(w.condition)}\n链 ${w.chain.map(c=>c.id+'('+c.state+')').join(' → ')}`)}
-  if(sub==='scope'){const r=mem.scope(a[0],JSON.parse(a.slice(1).join(' ')));return show(`新范围 ${r.id} · ${JSON.stringify(r.condition)}`)}
-  if(sub==='revoke')return show('已失效 '+mem.revoke(a[0]).id)
-  if(sub==='archive')return show('已归档 '+mem.archive(a[0]).id)
-  if(sub==='forget')return show(mem.forget(a[0]).note)
-  if(sub==='history')return show(mem.history(a[0]).map(r=>`v${r.version} ${r.state} ${r.text}`).join('\n'))
-  if(sub==='rebuild')return show('索引重建 '+mem.rebuildIndex()+' 条（Markdown 正文为准）')
-  return show(commandCard(lookup(cmd),{cols:term.cols}))
  }
  if(cmd==='/abilities'){
   const [sub,id,...a]=rest
@@ -1699,7 +1866,7 @@ s=s.trim();if(!s)return term.prompt()
   if(!want)return show(`现在穿的是 ${term.ink.name}。三种可选：garfield 加菲猫橘 / mondrian 蓝黄 / paper 浅底。换法：/skin mondrian`)
   if(!['garfield','mondrian','paper'].includes(want))return show('只有三身衣服：garfield / mondrian / paper')
   process.env.WK_SKIN=want
-  try{writeFileSync(path.join(homeDir,'skin.json'),JSON.stringify({skin:want}),'utf8')}catch{}
+  try{writeFileSync(path.join(homeDir,'skin.json'),JSON.stringify({skin:want}),'utf8')}catch(e){noteInternalError('保存皮肤设置',e)}
   term.ink=palette(term.ttty&&!process.env.NO_COLOR)
   term.renderInput()
   return show(`${want} 换上了，喵。这身衣服下次开机还穿着。`)
@@ -1831,6 +1998,7 @@ function shutdown(code=0){
  try{stop()}catch{}
  try{feishu.stop()}catch{}
  try{mcp.closeAll()}catch{} // 杀掉 MCP stdio 子进程，否则它们会留下来占端口、吃内存
+ try{hyBridge.stop({timeoutMs:1200})}catch{}
  try{feedbackHub.close?.()?.catch?.(()=>{})}catch{}
  if(process.stdin.isTTY)try{process.stdin.setRawMode(false)}catch{}
  try{process.stdin.pause()}catch{}
@@ -1856,7 +2024,7 @@ await feedbackHub.start()
 feedbackHub.deckState=()=>({
  room,
  mode:process.env.WK_MODEL?(process.env.WK_REMOTE?'远程模型':'本地模型'):'本地记录',
- memory:memoryStats(mem).active,
+ memory:hyKnownCount,
  feishu:!!feishu.config.enabled
 })
 let deckBusy=false
@@ -1890,7 +2058,9 @@ if(term.ttty){
 }else show(copy.title+'\n'+copy.hello)
 // 开局只留一行状态、一行记忆：细节都能用 /panel /memory /feishu 自己查，
 // 别一上来把五条功能说明书糊在脸上。
-show('  └ 面板 /panel · 长期记忆：'+memoryStats(mem).active+' 条已确认 · 自动捕获：'+(autoMemoryOff()?'关':'开')+' · 上下文上限：'+(Number(ctxConfig.softCapTokens)>0?Math.round(Number(ctxConfig.softCapTokens)/1000)+'k/轮':'按窗口')+(deepMode?' · 长文 · /deep 退出':(bareMode?' · 无痕 · /promote 转正':' · /bare 省着聊 · /deep 写长文'))+' · 飞书'+(feishu.config.enabled?'在线':'关'))
+show('  └ 面板 /panel · 长期记忆：Hy-Memory '+(hyBridge.cfg.enabled?hyBridge.cfg.mode+' 模式':'已关')+' · 自动捕获：'+(autoMemoryOff()?'关':'开')+' · 上下文上限：'+(Number(ctxConfig.softCapTokens)>0?Math.round(Number(ctxConfig.softCapTokens)/1000)+'k/轮':'按窗口')+(deepMode?' · 长文 · /deep 退出':(bareMode?' · 无痕 · /promote 转正':' · /bare 省着聊 · /deep 写长文'))+' · 飞书'+(feishu.config.enabled?'在线':'关'))
+process.on('exit',()=>{try{hyBridge.child?.kill('SIGKILL')}catch{};try{hyBridge.writerChild?.kill('SIGKILL')}catch{};try{hyBridge.embedChild?.kill('SIGKILL')}catch{}})
+if(term.ttty&&hyBridge.cfg.enabled&&process.env.WK_HY_WARMUP!=='0')hyBridge.ensureServer({startTimeoutMs:90000}).catch(()=>{})
 feishuUiReady=true
 for(const l of feishuStatusQueue.splice(0))show(l,{noFeishu:true})
 // 启动恢复：只处理未完成的交接/提问/回答，已 applied 的永不重跑。
@@ -1908,7 +2078,7 @@ if(process.env.WK_NO_RECALL!=='1'){
    if(!byRoom.has(m.room))byRoom.set(m.room,[])
    byRoom.get(m.room).push(m)
   }
-  const cap=Math.max(2,2*(ctxConfig.recentTurns??4))*3
+  const cap=historyCap()*3
   let total=0
   for(const r of Object.keys(ROSTER)){
    const msgs=chatHistoryFromPosts(byRoom.get(r)||[],cap)

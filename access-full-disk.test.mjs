@@ -63,7 +63,7 @@ test('模型漏写目录只给文件名：在显式指定目录里按名兜底�
  assert.equal(r.mime,'image/png')
  assert.match(r.path,/图\.png$/)
  // 工具名大小写与提示词纪律
- assert.equal(parseToolIntent('{"tool":"View_image","path":"D:/work/project/草稿.png"}').q.tool,'view_image')
+ assert.equal(parseToolIntent('{"tool":"View_image","path":"D:/work/project/demo.png"}').q.tool,'view_image')
  const src=readFileSync(new URL('./agent-loop.mjs',import.meta.url),'utf8')
  assert.match(src,/严禁把目录删掉只留文件名/)
  assert.match(src,/\{"tool":"view_image"/)

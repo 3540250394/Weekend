@@ -1,9 +1,8 @@
 // compact.mjs — 上下文压缩器（参考 Claude Code prompts.ts / compact/prompt.ts / SessionMemory）
 // 支持：按用户明确要求压缩指定上下文 + 达阈值自动压缩；model/baseURL 只从入参或环境拿。
 import fs from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
 
-const textOf = c => typeof c === 'string' ? c : JSON.stringify(c ?? '');
+const textOf = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => b?.type === 'image_url' ? '[图片]' : (typeof b?.text === 'string' ? b.text : '')).filter(Boolean).join('\n') : JSON.stringify(c ?? '');
 
 // ---------- token 估算（无依赖，保守） ----------
 const tokCache = new Map(), msgCache = new WeakMap();
@@ -41,7 +40,7 @@ export const conversationTokens = msgs => msgs.reduce((s, m) => s + messageToken
 // ---------- tool 结果预算裁剪 ----------
 const TOOL_BUDGET = 4096;
 function trimToolContent(m) {
-  if (m.role !== 'tool') return m;
+  if (m.role !== 'tool' && m.tool !== true) return m;
   const s = textOf(m.content);
   if (s.length <= TOOL_BUDGET) return m;
   const head = s.slice(0, Math.floor(TOOL_BUDGET * 0.6));
@@ -127,16 +126,19 @@ export function shouldAutoCompact(messages, { thresholdTokens = 0, thresholdPct 
   if (thresholdPct > 0 && windowTokens > 0) return total >= Math.floor(windowTokens * thresholdPct / 100);
   return false;
 }
-// 从项目 模型.txt 补齐运行配置（不写死 key，不回显 key）
+// 从项目 模型.txt 补齐运行配置（不写死 key，不回显 key）。
+// 修复 P0-5：旧版只要 env 里有 WK_BASE_URL 和 WK_MODEL 就提前 return，导致 API Key 没读文件、压缩请求带空 Bearer 401。
+// 现在逐项检查缺失字段（包括 WK_API_KEY），缺哪项从 模型.txt 的非空行补哪项。
 export async function loadModelEnv({ env = process.env, file = new URL('./模型.txt', import.meta.url) } = {}) {
   const out = { ...env };
-  if (out.WK_BASE_URL && out.WK_MODEL) return out;
+  if (out.WK_BASE_URL && out.WK_MODEL && out.WK_API_KEY) return out;
   try {
-    const lines = (await fs.readFile(file, 'utf8')).replace(/^\uFEFF/, '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-    if (lines.length === 3) {
+    const lines = (await fs.readFile(file, 'utf8')).replace(/^﻿/, '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    if (lines.length >= 3) {
       out.WK_BASE_URL = out.WK_BASE_URL || lines[0].replace(/\/$/, '');
       out.WK_API_KEY = out.WK_API_KEY || lines[1];
       out.WK_MODEL = out.WK_MODEL || lines[2];
+      if (lines[3] && !out.WK_WINDOW_TOKENS) out.WK_WINDOW_TOKENS = lines[3];
     }
   } catch {}
   return out;
@@ -221,6 +223,7 @@ export async function compactMessages({
   instructionFromHistory = true,
   keepFirst = 0,
   keepLast = 0,
+  range = null,
   thresholdTokens = 0,
   thresholdPct = 0,
   windowTokens = 0,
@@ -232,12 +235,16 @@ export async function compactMessages({
   fetchImpl = globalThis.fetch,
   signal,
 } = {}) {
-  const cfg = baseURL && model ? { WK_BASE_URL: baseURL, WK_MODEL: model, WK_API_KEY: apiKey } : await loadModelEnv({ env });
-  const effBase = baseURL || cfg.WK_BASE_URL || env.BASE_URL;
+  // 始终补读模型.txt：即便调用方只传了 baseURL/model 或未传 apiKey，也要拿到真实 key（WK_API_KEY 优先）
+  const cfg = await loadModelEnv({ env });
+  const effBase = (baseURL || cfg.WK_BASE_URL || env.BASE_URL || '').replace(/\/$/, '');
   const effModel = model || cfg.WK_MODEL || env.MODEL;
-  const effKey = apiKey ?? cfg.WK_API_KEY ?? env.OPENAI_API_KEY;
+  const effKey = apiKey || cfg.WK_API_KEY || env.OPENAI_API_KEY || '';
   if (!effBase) throw new Error('缺少 BASE_URL：请设置环境变量或在 模型.txt 配置');
   if (!effModel) throw new Error('缺少 MODEL：请设置环境变量或在 模型.txt 配置');
+  if (!effKey && !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\b/i.test(effBase)) {
+    throw new Error('缺少 API Key：未在环境变量 WK_API_KEY 或 模型.txt 中找到可用密钥，已拒绝发送空 Bearer 请求');
+  }
 
   const effInstruction = resolveCompactInstruction({
     instruction,
@@ -253,26 +260,41 @@ export async function compactMessages({
   }
 
   const end = keepLast > 0 ? Math.max(keepFirst, messages.length - keepLast) : messages.length;
-  const cut = safeCutPoint(messages, end);
-  if (cut < 0) return { summary: '', messages, skipped: '找不到安全切割点（存在悬空 tool_calls）', instruction: effInstruction, beforeTokens: total, afterTokens: total };
-  if (cut === 0) return { summary: '', messages, skipped: '没有可压缩的中间区', instruction: effInstruction, beforeTokens: total, afterTokens: total };
+  // 指定区间：只把 [from,to) 换成摘要，前面和后面都原样留着。
+  // 自动摘要走这条——丢的是哪一段，就压哪一段，绝不顺手把开头也吞了。
+  let headFrom = keepFirst, cutAt;
+  if (range && Number.isFinite(Number(range.from)) && Number.isFinite(Number(range.to))) {
+    headFrom = safeCutPoint(messages, Math.max(0, Math.min(Number(range.from), messages.length)));
+    cutAt = safeCutPoint(messages, Math.max(0, Math.min(Number(range.to), messages.length)));
+    if (headFrom < 0 || cutAt < 0) return { summary: '', messages, skipped: '区间边界切在悬空 tool_calls 上，本轮不摘要', instruction: effInstruction, beforeTokens: total, afterTokens: total };
+    if (cutAt <= headFrom) return { summary: '', messages, skipped: '区间里没有可压缩内容', instruction: effInstruction, beforeTokens: total, afterTokens: total };
+  } else {
+    const cut = safeCutPoint(messages, end);
+    if (cut < 0) return { summary: '', messages, skipped: '找不到安全切割点（存在悬空 tool_calls）', instruction: effInstruction, beforeTokens: total, afterTokens: total };
+    if (cut === 0) return { summary: '', messages, skipped: '没有可压缩的中间区', instruction: effInstruction, beforeTokens: total, afterTokens: total };
+    cutAt = cut;
+  }
 
-  const head = messages.slice(0, keepFirst);
-  const middleRaw = messages.slice(keepFirst, cut);
-  const tail = messages.slice(cut);
+  const head = messages.slice(0, headFrom);
+  const middleRaw = messages.slice(headFrom, cutAt);
+  const tail = messages.slice(cutAt);
 
-  const keepUserIdx = splitKeepUsers(middleRaw);
-  const preserved = [], middle = [];
-  middleRaw.forEach((m, i) => (keepUserIdx.has(i) ? preserved : middle).push(m));
-  if (!middle.length) return { summary: '', messages, skipped: '中间区全部是需要保留的 user 原文', instruction: effInstruction, beforeTokens: total, afterTokens: total };
+  // 修复 P0-5 问答顺序破坏：不再把 user 问题单独抽出来排在摘要前面、同时丢掉对应 assistant 回答。
+  // 摘要模型必须看到完整的按时间顺序配对的「用户提问 → 助手行动/回答」全文，摘要放在 head 之后、tail（原文保留区）之前。
+  const middle = middleRaw;
+  if (!middle.length) return { summary: '', messages, skipped: '中间区为空，无需压缩', instruction: effInstruction, beforeTokens: total, afterTokens: total };
 
   const transcript = middle.map(trimToolContent)
     .map((m, i) => `#${i + 1} [${m.role}] ${textOf(m.content)}${m.tool_calls ? '\n[tool_calls] ' + JSON.stringify(m.tool_calls) : ''}`)
     .join('\n\n');
 
-  const res = await fetchImpl(`${effBase.replace(/\/$/, '')}/chat/completions`, {
+  // signal 与超时兜底合并：手动 /yasuo 可被取消，自动压缩也不会无限挂起拖死主循环
+  const timerSig = AbortSignal.timeout(Number(env.WK_COMPACT_TIMEOUT_MS || 120000) || 120000);
+  const reqSignal = signal ? AbortSignal.any([signal, timerSig]) : timerSig;
+  const headers = { 'Content-Type': 'application/json', ...(effKey ? { Authorization: `Bearer ${effKey}` } : {}) };
+  const res = await fetchImpl(`${effBase}/chat/completions`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${effKey ?? ''}` },
+    headers,
     body: JSON.stringify({
       model: effModel, stream: false,
       messages: [
@@ -280,57 +302,23 @@ export async function compactMessages({
         { role: 'user', content: COMPACT_USER_PROMPT(transcript, effInstruction) },
       ],
     }),
-    signal,
+    signal: reqSignal,
   });
   if (!res.ok) throw new Error(`压缩接口报错 ${res.status}: ${await res.text()}`);
   const data = await res.json();
   const raw = data.choices?.[0]?.message?.content?.trim() ?? '';
   if (!raw) throw new Error('压缩接口返回空摘要');
+  // 剥掉 <analysis> 思维过程块，只把干净的最终摘要放进后续每轮上下文（避免每轮都为草稿思考买单）
+  const cleanSummary = (raw.replace(/<analysis>[\s\S]*?<\/analysis>/gi, '').replace(/<\/?summary>/gi, '').trim()) || raw;
 
   const summaryMsg = {
     role: 'user',
-    content: `此会话是从之前用完上下文的对话中继续的。以下摘要涵盖了对话的较早部分。\n\n【压缩要求】${effInstruction}\n\n${raw}` +
+    content: `此会话是从之前用完上下文的对话中继续的。以下摘要涵盖了对话的较早部分。\n\n【压缩要求】${effInstruction}\n\n${cleanSummary}` +
       (tail.length ? '\n（后续消息为原文保留，未压缩）' : ''),
   };
-  const outMessages = [...head, ...preserved, summaryMsg, ...tail];
+  const outMessages = [...head, summaryMsg, ...tail];
   return { summary: raw, messages: outMessages, skipped: '', instruction: effInstruction, beforeTokens: total, afterTokens: conversationTokens(outMessages) };
 }
 
 // 自动压缩便捷入口：达到阈值才调模型，可反复在每轮调用
 export const autoCompactMessages = (opts = {}) => compactMessages({ ...opts, auto: true });
-
-// ---------- CLI ----------
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const args = process.argv.slice(2);
-  const file = args[0];
-  if (!file) { console.error('用法: node compact.mjs input.json [instruction] -i "压缩要求" --auto --pct 80 --window 16384 -k 6 -f 1 -t 100000 -m <model> -o out.json'); process.exit(1); }
-  const positional = args[1]?.startsWith('-') ? '' : (args[1] ?? '');
-  const flag = (name, def) => { const i = args.indexOf(name); return i !== -1 ? args[i + 1] : def; };
-  const has = name => args.includes(name);
-  const instruction = positional || flag('-i', flag('--instruction', '')) || '';
-  const raw = JSON.parse(await fs.readFile(file, 'utf8'));
-  const list = Array.isArray(raw) ? raw : raw.messages;
-  const { summary, messages, skipped, instruction: usedInstruction } = await compactMessages({
-    messages: list,
-    instruction,
-    instructionFromHistory: true,
-    auto: has('--auto'),
-    thresholdTokens: Number(flag('-t', 0)),
-    thresholdPct: Number(flag('--pct', 0)),
-    windowTokens: Number(flag('--window', 0)),
-    keepLast: Number(flag('-k', 0)),
-    keepFirst: Number(flag('-f', 0)),
-    baseURL: flag('--base-url', undefined),
-    apiKey: flag('--api-key', undefined),
-    model: flag('-m', undefined),
-  });
-  if (skipped) console.error('跳过压缩：' + skipped);
-  else console.error('压缩要求：' + usedInstruction);
-  const out = flag('-o', '');
-  if (out) {
-    await fs.writeFile(out, JSON.stringify(messages, null, 2), 'utf8');
-    console.log(`已写入 ${out}（原 ${list.length} 条 -> 现 ${messages.length} 条）`);
-  } else {
-    console.log(summary);
-  }
-}

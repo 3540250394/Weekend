@@ -332,17 +332,17 @@ Weekend 的主体是一个终端里的 Agent 循环：它把对话、工具调�
 ├─ adapt.mjs                上下文适配：分层预算、裁剪、压缩
 ├─ compact.mjs              上下文压缩策略
 ├─ config.mjs               四分路径、TOML 配置、SQLite 迁移、备份
-├─ memory.mjs               长期记忆读写
-├─ auto-memory.mjs          记忆写入侧：抽取长期事实，带预算与陷阱过滤
+├─ src/hy-memory.mjs        长期记忆桥接（Hy-Memory 本地服务，支持无痕/禁用开关）
+├─ src/context.mjs          上下文预算、分层压缩与工具结果外置存储
 ├─ session.mjs              会话存储
 ├─ provider.mjs             模型 provider 抽象
-├─ remote-chat.mjs          OpenAI 兼容 Chat Completions 客户端
-├─ terminal.mjs             终端渲染与交互
+├─ src/remote-chat.mjs      OpenAI 兼容 Chat Completions 客户端
+├─ terminal.mjs             终端渲染与交互（默认单行 Shimmer 扫光状态条，Ctrl+O 展开明细）
 ├─ look.mjs                 皮肤、配色、手点像素猫脸与开机卡排版
 ├─ studio.mjs               创作工作台桥接
 ├─ feishu_bot.py            飞书机器人（长连接，另一条入口）
 ├─ local.py                 本地 Ollama/GGUF 启动器（不联网）
-├─ src/                     模块化子系统：会话、房间、任务、MCP、委派、访问控制、设置向导、命令卡片（helpcard）、派活台（deck）、车道与 swarm、workflow、认知记账等
+├─ src/                     模块化子系统：上下文、长期记忆桥接、内置搭档（欧迪执行/乔恩审查）、MCP、委派、访问控制、设置向导、派活台（deck）、workflow、认知记账等
 ├─ rules/                   规则目录（仓库只带 AGENTS.md 示例，原稿自备，见下文）
 ├─ skills/                  可插拔技能示例
 ├─ vue/                     协议驱动的 Vue 渲染包（VueDesigner.vue + 装配规范）

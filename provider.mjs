@@ -15,10 +15,13 @@ export function ollama(model,port=process.env.WK_PORT||11434,options={}){
  }
  if(!/^\d+$/.test(String(port))||!name||/:cloud$|-cloud$/.test(name))throw Error('需要本地 WK_MODEL 和有效 WK_PORT')
  const base=options.base||`http://127.0.0.1:${port}`
- const conf=options.options||{num_predict:2048,temperature:0}
+ // 默认 num_ctx / num_predict 与上下文窗口一致（旧默认 16384），避免窗口按 16K 塞入而服务端只有 4K 静默截断
+ const conf=options.options||{num_predict:Number(process.env.WK_MAX_TOKENS||8192)||8192,num_ctx:Number(process.env.WK_WINDOW_TOKENS||process.env.WK_CONTEXT_WINDOW||16384)||16384,temperature:0}
  async function generate(messages,signal,onText,req={}){
   const native=Array.isArray(req.tools)&&req.tools.length
-  const body=JSON.stringify({model:current(),messages,stream:true,options:conf,...(native?{tools:req.tools}:{}),...(req.format?{format:req.format}:{})})
+  // 续写恢复时的 maxTokensOverride 也透传给本地 Ollama（旧实现忽略 maxOutputTokens，本地永远锁死 num_predict）
+  const mergedConf={...conf,...(req.maxOutputTokens?{num_predict:req.maxOutputTokens}:{})}
+  const body=JSON.stringify({model:current(),messages,stream:true,options:mergedConf,...(native?{tools:req.tools}:{}),...(req.format?{format:req.format}:{})})
   let response
   for(let i=0;i<2;i++){
    signal.throwIfAborted()
@@ -45,7 +48,8 @@ export function ollama(model,port=process.env.WK_PORT||11434,options={}){
    const x=JSON.parse(line);parse(x)
    const d=x.message?.content||''
    if(d){text+=d;if(text.length>600000)throw Error('回答超长');await onText(d)}
-   if(x.done_reason==='length')throw Error('模型输出截断')
+   // 打 MAX_OUTPUT_TOKENS 码并携带已生成 partial：让 agent-loop 的自动续写恢复分支能识别本地 Ollama 截断
+   if(x.done_reason==='length')throw Object.assign(Error('模型输出截断'),{code:'MAX_OUTPUT_TOKENS',partial:text})
    return x.done===true
   }
   try{

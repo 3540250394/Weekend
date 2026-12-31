@@ -87,6 +87,18 @@ test('长文模式：第一轮写得短，推的是「接着写」而不是「�
  assert.equal(Array.from(out).length,DEEP_MIN_CHARS+300,'写多少交多少，不许被截短')
 })
 
+test('长文模式：提示词不含「详细/完整」等触发词时，minDeepChars 下限照样推写一轮',async()=>{
+ let calls=0
+ const gen=async()=>{calls++;return {content:calls===1?'只有一句短评。':'加菲猫的选择 '.repeat(200)+'写'.repeat(DEEP_MIN_CHARS)}}
+ const out=await runAgent({
+  root:process.cwd(),prompt:'聊聊加菲猫为什么懒',generate:gen,
+  maxRounds:DEEP_MAX_ROUNDS,minDeepChars:DEEP_MIN_CHARS,expansionNudge:DEEP_EXPANSION_NUDGE,
+  tools:filterDeepTools(TOOL_SPECS),identity:'测试身份'
+ })
+ assert.equal(calls,2,'长文模式不许被日常 DEEP_TASK 正则闸门拦住')
+ assert.ok(Array.from(out).length>=DEEP_MIN_CHARS)
+})
+
 test('长文模式：轮次用尽直接交已有正文，不弹「要不要接着翻文件」',async()=>{
  let asked=0,rounds=0
  // 让它一直想翻文件：这样才会真的撞到轮次上限，考的是「撞上了怎么办」

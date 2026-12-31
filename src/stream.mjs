@@ -62,12 +62,19 @@ export async function withRetry(post,{retries=+(process.env.WK_STREAM_RETRIES||2
 // 直接返回可迭代数组而非嵌套生成器：普通正文 token 路径零额外生成器分配。
 export function openAIFrameEvents(line,state){
  if(!line.startsWith('data:'))return EMPTY
+ // [DONE] 统一收尾：message_stop 只发一次，并携带最终累计到的 usage（包含独立尾帧的用量）
  const data=line.slice(5).trim(),out=[]
- if(data==='[DONE]'){pushCloseBlocks(state,out);if(!state.ended){state.ended=true;out.push({type:'message_stop'})}return out}
+ if(data==='[DONE]'){
+  pushCloseBlocks(state,out)
+  if(!state.ended){state.ended=true;out.push({type:'message_stop',usage:state.usage??null})}
+  return out
+ }
  let ev;try{ev=JSON.parse(data)}catch{throw Error('模型响应格式错误')}
  if(ev.error)throw Error('模型服务返回错误')
+ // finish_reason 已到、流尚未收到 [DONE]：后续若再来帧，仅处理携带 usage 的统计尾帧，忽略正文噪音
+ if(state.ended)return out
  const choice=ev.choices?.[0],delta=choice?.delta||{}
- state.usage=ev.usage??state.usage
+ if(ev.usage)state.usage=ev.usage
  if(!state.started){state.started=true;state.model=ev.model??state.model;out.push({type:'start',model:state.model,usage:state.usage})}
  const think=delta.reasoning_content||delta.reasoning
  if(think){
@@ -89,9 +96,15 @@ export function openAIFrameEvents(line,state){
   }
  }
  const finish=choice?.finish_reason
- if(finish){
+ if(finish&&!state.finishSeen){
+  // finish_reason 只代表生成结束，不代表 SSE 流结束：不能在这里置 ended 或发 message_stop，
+  // 否则网关随后按 include_usage 发来的 choices:[] 独立 usage 尾帧会被吞掉（审计 #23）。
   pushCloseBlocks(state,out)
-  if(!state.ended){state.ended=true;out.push({type:'message_delta',stopReason:finish,usage:state.usage},{type:'message_stop'})}
+  state.finishSeen=true;state.stopReason=finish
+  out.push({type:'message_delta',stopReason:finish,usage:state.usage})
+ }else if(!choice&&ev.usage){
+  // 独立 usage 尾帧（choices:[] 带 usage）：立即用 message_delta 把最新用量推给上层记账/校准
+  out.push({type:'message_delta',stopReason:state.stopReason??null,usage:state.usage,usageOnly:true})
  }
  return out
 }
@@ -115,7 +128,14 @@ function closeKind(state,kind,out){
   if(kind==='tool'?k.startsWith('tool:'):!k.startsWith('tool:')){state.blocks.delete(k);out.push({type:'block_stop',index:b.index,block:b.block})}
  }
 }
-export function newStreamState(){return {blocks:new Map(),seq:0,started:false,ended:false,usage:null,model:null,toolCount:0,otherCount:0}}
+export function newStreamState(){return {blocks:new Map(),seq:0,started:false,ended:false,finishSeen:false,stopReason:null,usage:null,model:null,toolCount:0,otherCount:0}}
+// 流 EOF 兜底关闭：部分网关在 finish_reason + usage 后直接关连接、不发 [DONE]，确保 message_stop 恰好一次
+export function closeStreamOnEof(state){
+ const out=[]
+ pushCloseBlocks(state,out)
+ if(!state.ended){state.ended=true;out.push({type:'message_stop',usage:state.usage??null})}
+ return out
+}
 
 // 逐行读 SSE：直接读底层流 + TextDecoder（省掉 TextDecoderStream 管道拷贝），主动中断与帧长上限保持不变。
 export async function* sseLines(body,{mon,signal}={}){
@@ -169,7 +189,8 @@ export async function consumeStream(events,{onText=()=>{},onToolArgs=()=>{},onEv
     const t=acc.toolCalls[pos];t.arguments+=ev.value;const r=onToolArgs(t,ev.value);if(r&&typeof r.then==='function')await r
    }
   }else if(ev.type==='block_stop')acc.messages.push({block:ev.block,index:ev.index})
-  else if(ev.type==='message_delta'){acc.stopReason=ev.stopReason;acc.usage=ev.usage??acc.usage}
+  else if(ev.type==='message_delta'){if(ev.stopReason)acc.stopReason=ev.stopReason;acc.usage=ev.usage??acc.usage}
+  else if(ev.type==='message_stop'){acc.usage=ev.usage??acc.usage}
  }
  return acc
 }

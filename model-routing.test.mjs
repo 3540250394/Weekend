@@ -186,9 +186,12 @@ test('计价式解析：网关的 p*4+c*20 就是 $4/$20 每百万，多档取�
  const {parseBillingExpr,pricesFromPricing}=await import('./src/model-cost.mjs')
  assert.deepEqual(parseBillingExpr('tier("base", p * 4 + c * 20 + cr * 0.2 + cc * 5 + cc1h * 8)'),{in:4,out:20})
  assert.deepEqual(parseBillingExpr('tier("base", p * 1.5 + c * 7.5 + cr * 0.075)'),{in:1.5,out:7.5})
- // deepseek 分时段：工作日高峰 p*2+c*8、其余 p*1+c*4。取最便宜那档（$1/$4），
- // 账单明细列写的就是 base2 · $1/$4/M，跟这个对得上。
- assert.deepEqual(parseBillingExpr('((weekday("Asia/Shanghai") >= 1)) ? (tier("base", p * 2 + c * 8 + cr * 0.04)) : (tier("base2", p * 1 + c * 4 + cr * 0.02))'),{in:1,out:4})
+ // 原断言 bug（审计 #28）：无条件下深求闲时 $1/$4，正是「专挑最便宜档入账」的假账来源。
+ // 修正为按传入真实时刻求值：2026-12-31 是周四（weekday=4 >= 1）走高峰 $2/$8，2026-12-27 是周日走闲时 $1/$4。
+ const dsExpr='((weekday("Asia/Shanghai") >= 1)) ? (tier("base", p * 2 + c * 8 + cr * 0.04)) : (tier("base2", p * 1 + c * 4 + cr * 0.02))'
+ assert.deepEqual(parseBillingExpr(dsExpr,{at:new Date('2026-12-31T04:00:00Z')}),{in:2,out:8},'周四上海时区走工作日高峰价')
+ assert.deepEqual(parseBillingExpr(dsExpr,{at:new Date('2026-12-27T04:00:00Z')}),{in:1,out:4},'周日走闲时价')
+ assert.equal(parseBillingExpr(dsExpr,{at:new Date('2026-12-27T04:00:00Z')}).cr,0.02,'缓存读单价 cr 一并解析供缓存计费使用')
  // 6.3 按上下文长度分档：短的 $8/$40、超 272k 的 $16/$60。取 $8/$40。
  assert.deepEqual(parseBillingExpr('((len <= 272000)) ? (tier("base", p * 8 + c * 40)) : (tier("long", p * 16 + c * 60))'),{in:8,out:40})
  assert.equal(parseBillingExpr(''),null)

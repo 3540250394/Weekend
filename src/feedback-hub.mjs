@@ -296,10 +296,13 @@ export class FeedbackHub extends EventEmitter{
   return {ok:true,done:false,index:req.index,action:action}
  }
  // 用户在提问未答时直接插话（终端 /chahua 或面板 instruction）：立刻结束当前提问，把插话内容作为答复送回模型，避免模型卡在 await ask
- interject(text,source='terminal'){
+ // room 传入时只结束该房间的待答提问，绝不跨房间串台（A 房间一句插话把 B 房间的 ask_user 终结掉，P1-14）
+ interject(text,source='terminal',room=undefined){
   const t=String(text||'').trim()
   if(!t||!this.pending.size)return false
-  for(const req of [...this.pending.values()])this._finish(req,{action:'interject',text:t,answers:req.answers,message:'用户没有逐项勾选，而是直接发来插话/补充指令；请优先按这条插话调整并继续。'},'interject',source)
+  const targets=[...this.pending.values()].filter(req=>room===undefined||!req.room||req.room===room)
+  if(!targets.length)return false
+  for(const req of targets)this._finish(req,{action:'interject',text:t,answers:req.answers,message:'用户没有逐项勾选，而是直接发来插话/补充指令；请优先按这条插话调整并继续。'},'interject',source)
   return true
  }
  formatForModel(result){

@@ -22,7 +22,16 @@ export function saveModelConfig(file,cfg){
 // 分组：账单上的 “Antigravity_Cheap 0.73x” 就是它。同一个模型换组能差 8 倍，不记下来账就算不准。
 export function setGroup(cfg,name){return {...(cfg||emptyModelConfig()),group:String(name||'').trim()}}
 // 主力模型：开机默认就是这个，不用每次敲 /model。空着就退回 模型.txt 第三行。
-export function setMain(cfg,name){return {...(cfg||emptyModelConfig()),main:String(name||'').trim()}}
+export function setMain(cfg,name){
+ const base={...(cfg||emptyModelConfig())}
+ const m=String(name||'').trim()
+ const tags={...(base.tags||{})}
+ // 同步迁移「主力模型」标签（P1-25）：清理旧主力残留，避免界面 tags 显示与 main 字段自相矛盾；
+ // 只清理精确等于「主力模型」的独立标签，绝不动「持续模式与小说」等功能标记。
+ for(const k of Object.keys(tags))if(tags[k]==='主力模型'&&k!==m)delete tags[k]
+ if(m&&!tags[m])tags[m]='主力模型'
+ return {...base,main:m,tags}
+}
 export function mainModel(cfg){return String(cfg?.main||'').trim()}
 export function setTag(cfg,name,tag){
  const key=String(name||'').trim(),t=String(tag||'').trim()

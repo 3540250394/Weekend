@@ -5,6 +5,7 @@ import {MessageBlock} from './message-block.mjs'
 import {Viewport} from './viewport.mjs'
 import {editCard} from './src/edit-diff.mjs'
 import {boardRows,padTo} from './src/lanes.mjs'
+import {separatorParts} from './src/compact-note.mjs'
 // terminal.mjs — 输入重绘、消息显示、原地进度与增量合并
 // 只管表现层；Hub 接口与命令语义留在 main.mjs。
 import {EventEmitter} from 'node:events'
@@ -158,6 +159,8 @@ export class Terminal extends EventEmitter{
     this.recent=new Map();this.activities=new Map();this.expanded=false
     this.finished=new Set();this.live=new Map();this.selected=null
     this.ink=palette(this.ttty&&!process.env.NO_COLOR)
+    this.usageNote='' // 状态行一格：无用量之类的小数据
+    this.compactNote='' // 状态行一格：压缩水位，跟 usageNote 一样只放数据
     this.views=new Map()
     this.viewport=new Viewport()
     this.views.set(prompt,this.viewport)
@@ -202,6 +205,32 @@ export class Terminal extends EventEmitter{
     if(this.usageNote===next)return this
     this.usageNote=next
     try{this.renderInput()}catch{}
+    return this
+  }
+  // 状态行里的一格压缩水位（「压缩 62%」）：跟 usageNote 同一条规矩，只有数据。
+  setCompactNote(text=''){
+    const next=String(text||'')
+    if(this.compactNote===next)return this
+    this.compactNote=next
+    try{this.renderInput()}catch{}
+    return this
+  }
+  // 一条夹在正文里的分隔条：压缩这种东西只占一行，不抢正文、不进 /resume 重放。
+  // tone: muted（正常）· warn（该注意）· bad（出错）；横线一律走暗色，只有字变色。
+  separator(label,{tone='muted',icon='◇'}={}){
+    const text=String(label||'')
+    if(!text)return this
+    if(!this.ttty){
+      const plain=separatorParts({text,cols:this.cols,icon})
+      this.printLines([plain.narrow?plain.label:(plain.left+' '+plain.label+' '+plain.right)])
+      return this
+    }
+    const p=separatorParts({text,cols:this.cols,icon})
+    if(p.narrow){this._appendLines([this.ink.muted(p.label)]);return this}
+    const paint=tone==='bad'?this.ink.bad:(tone==='warn'?this.ink.warn:this.ink.muted)
+    this._lastFrame=null
+    this._clearDynamic()
+    this._appendLines([this.ink.rule(p.left)+' '+paint(p.label)+' '+this.ink.rule(p.right)])
     return this
   }
   setPrompt(s){
@@ -504,15 +533,8 @@ export class Terminal extends EventEmitter{
       this._lastStreamAt=Date.now()
       this._stageAt=Date.now()
     }
-    if(this.runStats.active===true&&this.ttty){
-      if(!wasActive)this.turnVerbOffset=0
-      if(!this.runTimer){
-        this.runTimer=setInterval(()=>{if(!this.closed)this.renderInput()},1000)
-        this.runTimer.unref?.()
-      }
-    }else if(this.runStats.active===false){
-      if(this.runTimer){clearInterval(this.runTimer);this.runTimer=null}
-    }
+    if(this.runStats.active===true&&!wasActive)this.turnVerbOffset=0
+    this._syncRunTimer()
     if(this.ttty)this.renderInput()
   }
   // 新回合开灯：显式解除收尾闸门，免得同一毫秒开的两轮被当成上一轮的迟到事件
@@ -539,7 +561,16 @@ export class Terminal extends EventEmitter{
   }
   setTaskTree(nodes){
     this.taskTree=Array.isArray(nodes)?nodes:[]
+    this._syncRunTimer()
     this.renderInput()
+  }
+  // Shimmer 驱动定时器：只在有活动状态时以 80ms 心跳重绘单行光带，空闲/收尾立即停表，不空转 CPU。
+  _syncRunTimer(){
+    const need=this.ttty&&(Boolean(this.runStats?.active)||(this.taskTree||[]).some(n=>(n?.state||'running')==='running'))
+    if(need&&!this.runTimer){
+      this.runTimer=setInterval(()=>{if(this.closed){clearInterval(this.runTimer);this.runTimer=null;return}try{this.renderInput()}catch{}},80)
+      this.runTimer.unref?.()
+    }else if(!need&&this.runTimer){clearInterval(this.runTimer);this.runTimer=null}
   }
   // 车道板：并行任务一人一行，最多 5 行，多的压成一句“还有 n 条”。
   // 1 秒一跳只为让计时器动；状态跃迁由调用方即时 setLanes，不靠这个定时器。
@@ -659,21 +690,87 @@ export class Terminal extends EventEmitter{
     this.renderInput()
   }
   _taskTreeLines(){
+    // 视觉层级（借 vue-designer 的 monitoring 规则）：只有状态圆点承担颜色信号；角色名统一 speaker，动作与耗时统一 muted；
+    // 从左到右顺着读，不做右侧硬对齐列，不刷随机彩虹色。
     const lines=[],tree=Array.from(this.taskTree||[])
     const active=Boolean(this.runStats?.active)
-    lines.push(clipToWidth(active?this._c('green','● main'):this.ink.muted('○ main'),this.cols))
-    const cycle=['purple','cyan','yellow','green']
-    tree.slice(0,3).forEach((n,k)=>{
+    if(!active&&!tree.length)return []
+    lines.push(clipToWidth(`${active?this._c('accent','●'):this.ink.muted('○')} ${this.ink.speaker('加菲猫')}${this.ink.muted(' 统筹')}`,this.cols))
+    const maxRows=Math.max(1,Math.min(4,Math.floor((this.rows||24)/6)))
+    tree.slice(0,maxRows).forEach(n=>{
       const state=n?.state||'running'
-      const dotColor=state==='fail'?'red':state==='done'?'green':(n?.color||cycle[k%cycle.length])
-      const label=this._plainCut(n?.label||n?.id||'task',Math.max(6,Math.floor(this.cols*0.35)))
-      const action=this._plainCut(n?.action||'',Math.max(4,this.cols-strWidth(label)-8))
-      const labelStyled=state==='done'?this.ink.muted(label):this._c(n?.color||cycle[k%cycle.length],label)
-      const actionStyled=action?`  ${state==='fail'?this._c('red',action):action}`:''
-      lines.push(clipToWidth(`  ${this._c(dotColor,state==='wait'?'○':'●')} ${labelStyled}${actionStyled}`,this.cols))
+      const dotColor=state==='fail'?'red':state==='done'?'green':state==='wait'?'muted':'accent'
+      const glyph=state==='fail'?'✗':state==='done'?'✓':state==='wait'?'○':'●'
+      const roleRaw=String(n?.role||n?.label||'搭档')
+      const role=this._plainCut(roleRaw,6)
+      const task=roleRaw===String(n?.label||'')?'':this._plainCut(n?.label||'',Math.max(6,Math.floor(this.cols*0.26)))
+      const sec=n?.startedAt?` · ${Math.max(0,Math.floor((Date.now()-Number(n.startedAt))/1000))}s`:''
+      const tok=Number(n?.tokens)>0?` · ${(Number(n.tokens)/1000).toFixed(Number(n.tokens)>=1000?1:0)}k tok`:''
+      const actionMax=Math.max(4,this.cols-strWidth(role)-strWidth(task)-sec.length-tok.length-12)
+      const action=this._plainCut(n?.action||'',actionMax)
+      const labelStyled=state==='done'?this.ink.muted(task):this.ink.reply(task)
+      const actionStyled=action?`  ${state==='fail'?this._c('red',action):this.ink.muted(action)}`:''
+      lines.push(clipToWidth(`  ${this._c(dotColor,glyph)} ${this.ink.speaker(role)}${task?' '+labelStyled:''}${actionStyled}${sec||tok?this.ink.muted(sec+tok):''}`,this.cols))
     })
-    if(tree.length>3)lines.push(clipToWidth(this.ink.muted(this._lines(`  └─ … 还有 ${tree.length-3} 个分支在跑`)[0]),this.cols))
+    if(tree.length>maxRows)lines.push(clipToWidth(this.ink.muted(`  … 还有 ${tree.length-maxRows} 个搭档在排队/执行`),this.cols))
     return lines
+  }
+  // 一次只取当前最该让用户看见的一件事：在跑工具动作 > 最新在跑子代理动作 > 模型阶段状态。
+  _focusActivity(){
+    const st=this.runStats||{}
+    const runningSubs=(this.taskTree||[]).filter(n=>n&&(n.state||'running')==='running')
+    const runningTools=(this.toolFeed||[]).filter(e=>e.state==='running'&&!e.committed)
+    const tool=runningTools[runningTools.length-1]
+    let text='',roleTag=''
+    if(tool){
+      const verbs={read:'正在读取',search:'正在检索',list:'正在查看',edit:'正在修改',write:'正在写入',command:'正在执行',bash:'正在执行'}
+      const ln=String(tool.name||'').toLowerCase()
+      const t=String(tool.title||'').trim()
+      const verb=verbs[ln]||(/^[A-Za-z]+$/.test(t)?'正在运行 '+(t||ln||'工具'):(t||'正在执行'))
+      const lbl=String(tool.label||tool.detail||'').trim()
+      text=lbl&&!verb.includes(lbl)?verb+' '+lbl:verb
+    }else if(runningSubs.length){
+      const n=runningSubs[runningSubs.length-1]
+      roleTag=String(n.role||n.label||'搭档').slice(0,6)
+      const act=String(n.action||'').trim()
+      text=act&&act!=='准备开工'&&act!=='已交差'?act:String(n.label||'干活中')
+    }else{
+      const sec=Math.max(0,Math.floor((Date.now()-(this._stageAt||st.startedAt||Date.now()))/1000))
+      const idleSec=Math.max(0,Math.floor((Date.now()-(this._lastStreamAt||st.startedAt||Date.now()))/1000))
+      const stalled=!st.streaming&&!(st.activity&&String(st.activity).trim())&&idleSec>=10
+      text=(st.activity&&String(st.activity).trim())||(stalled?'等模型响应':st.streaming?'正在输出回复':['思考中','盘算中','翻找线索中','打磨千层面中'][Math.floor(sec/2.5)%4])
+    }
+    const totalRunning=runningSubs.length+runningTools.length
+    const extraN=Math.max(0,totalRunning-1)
+    const meta=[]
+    if(extraN>0)meta.push('另 '+extraN+' 个在跑')
+    const t0=st.startedAt||this._stageAt||Date.now()
+    const totSec=Math.max(0,Math.floor((Date.now()-t0)/1000))
+    if(totSec>=1)meta.push(totSec<60?totSec+'s':Math.floor(totSec/60)+'m'+(totSec%60)+'s')
+    const rawTok=Number(st.tokens)||0
+    if(rawTok>0||st.streaming)meta.push('已用 '+(st.estimated?'~':'')+(rawTok>=1000?(rawTok/1000).toFixed(1)+'k':String(rawTok))+' tokens')
+    const idleNow=Math.max(0,Math.floor((Date.now()-(this._lastStreamAt||st.startedAt||Date.now()))/1000))
+    if(!st.streaming&&!tool&&idleNow>=10)meta.push('停顿 '+idleNow+'s')
+    return {text,roleTag,meta:meta.length?' · '+meta.join(' · '):''}
+  }
+  // Shimmer：灰暗半透明底 + 高斯高光带从左向右扫过，扫过处变亮变清晰；数字与耗时在 meta 里保持静态。
+  _shimmerPaint(text,now=Date.now()){
+    const s=String(text||'')
+    if(!this.ttty||process.env.NO_COLOR||!this.ink?.color||typeof this.ink.rgb!=='function')return s
+    const chars=Array.from(s),len=chars.length
+    if(!len)return ''
+    const span=len+20,center=((now%1500)/1500)*span-10
+    return chars.map((ch,i)=>{
+      const d=i-center,w=Math.exp(-(d*d)/10)
+      const r=Math.round(104+146*w),g=Math.round(106+132*w),b=Math.round(112+100*w)
+      return this.ink.rgb(r,g,b,ch)
+    }).join('')
+  }
+  _currentStatusLine(){
+    const f=this._focusActivity()
+    const full=(f.roleTag?f.roleTag+' · ':'')+f.text
+    const prefix=this.ink.accent('✻ ')
+    return clipToWidth(prefix+this._shimmerPaint(full)+(f.meta?this.ink.muted(f.meta):''),this.cols)
   }
   _runStatusLines(){
     const st=this.runStats||{}
@@ -689,16 +786,10 @@ export class Terminal extends EventEmitter{
     const rawBase=(st.activity&&String(st.activity).trim())||(stalled?'等模型响应':st.streaming?'输出中':verbs[(Math.floor(sec/2.5)+(this.turnVerbOffset||0))%verbs.length])
     const verbText=rawBase.endsWith('…')?rawBase:rawBase+'…'
     const sym=strWidth('✻')===1?'✻':'✳'
-    const tips=[
-      '直接打字或 /chahua 插话，不用等我做完喵',
-      'Ctrl+O 展开或收起工具明细喵',
-      '/panel 打开网页反馈面板，网页和终端谁答都快喵',
-      '/yasuo 一键压缩当前上下文喵'
-    ]
-    const tip=tips[Math.floor(sec/8)%tips.length]
+    const tip='Ctrl+O 看明细 · 直接打字或 /chahua 插话'
     return [
       clipToWidth(`${this._c('yellow',`${sym} ${verbText}`)}${this.ink.muted(`（${elapsed} · 已用 ${tokText} tokens${st.estimated?'·流式估算':''}${stalled?` · 停顿 ${idleSec}s`:''}）`)}`,this.cols),
-      clipToWidth(this.ink.muted(this._lines(`  Tip: ${tip}`)[0]),this.cols)
+      clipToWidth(this.ink.muted(this._lines(`  ${tip}`)[0]),this.cols)
     ]
   }
   _blockText(b){
@@ -866,7 +957,7 @@ export class Terminal extends EventEmitter{
     const summary=active.filter(x=>x.state!=='待答').filter(x=>x.state!=='done').map(x=>x.state+': '+x.text)
     const count=active.filter(x=>x.state==='done').length
     if(count&&this.expanded)summary.push(`完成 ${count} · /details`)
-    const status=[hint,this.usageNote,this.files.length&&`附件 ${this.files.length} · /files`,this.waitLabel?.(),selected&&`引用 ${selected.actor} #${selected.id}`,this.block?.progress,...summary].filter(Boolean).join(' · ')
+    const status=[hint,this.usageNote,this.compactNote,this.files.length&&`附件 ${this.files.length} · /files`,this.waitLabel?.(),selected&&`引用 ${selected.actor} #${selected.id}`,this.block?.progress,...summary].filter(Boolean).join(' · ')
     const styled=this.menuSource&&this.ttty&&this.cols>=34&&this.rows>=12
     const p=this.menuSource?'> ':this.promptText
     const rows=visualRows(this.draft,this.cols,p,'  ')
@@ -929,14 +1020,17 @@ export class Terminal extends EventEmitter{
       const left=this.ink.muted(this._lines(' '+label)[0].trim())||''
       lines.push(left+(gap>1?' '.repeat(gap)+this.ink.muted(hd):''))
     }
-    if(status){lines.unshift(this.ink.muted(this._lines(status)[0]));tr++}
+    const busyNow=Boolean(this.runStats?.active||(this.taskTree||[]).some(n=>(n?.state||'running')==='running')||this.lanes?.length)
+    const statusLine=(busyNow&&!this.expanded)?hint:status
+    if(statusLine){lines.unshift(this.ink.muted(this._lines(statusLine)[0]));tr++}
     // 底部动态区：流式块与活动摘要做尾部窗口，只占有限行；定稿后完整文本才进 scrollback
     const maxDyn=Math.max(2,this.rows-1)
     const budget=Math.max(0,maxDyn-lines.length)
     const tail=[]
     // TTY 专属 HUD：运行状态 2 行优先预留，再按 树 → 计数与明细 → 流式正文 顺序填剩余预算，
     // 总 tail 不超 budget，底部 lines.splice 永远不会裁掉输入框与规则线
-    const runLines=(this.ttty&&this.runStats?.active)?this._runStatusLines():[]
+    const busyHud=Boolean(this.runStats?.active||(this.taskTree||[]).some(n=>(n?.state||'running')==='running')||this.lanes?.length)
+    const runLines=this.ttty&&busyHud?(this.expanded?this._runStatusLines():[this._currentStatusLine()]):[]
     const hudBudget=Math.max(0,budget-runLines.length)
     if(!this.reading){
       if(this.block){
@@ -958,7 +1052,7 @@ export class Terminal extends EventEmitter{
       }
       // 只有回合还在跑（或有车道在跑）才画工具计数/任务树/明细：
       // 回合结束后这些行属于「已经过去的活」，留在屏上就把输入框挤出视野。
-      if(this.ttty&&(this.runStats?.active||this.lanes?.length)){
+      if(this.ttty&&this.expanded&&(this.runStats?.active||this.lanes?.length||(this.taskTree||[]).length)){
         const read=this.toolCounts?.read||0,search=this.toolCounts?.search||0
         // 有车道时让车道板顶掉 taskTree：同一件事不画两遍（车道已经是并行任务的真身）
         const treeLines=this.lanes?.length?this._laneLines():((this.taskTree?.length||this.runStats?.active)?this._taskTreeLines():[])

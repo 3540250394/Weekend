@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {PassThrough} from 'node:stream'
 import stringWidth from 'string-width'
 import {Terminal,displayWidth} from './terminal.mjs'
-import {copy} from './look.mjs'
+import {copy,welcome,palette} from './look.mjs'
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 const stripSgr=s=>String(s).replace(/\x1b\[[0-9;]*m/g,'')
@@ -357,10 +357,12 @@ test('输入框：回合收尾后动态区不再挂「思考中 / 读取 N 个�
   term.setRunStats({active:true,startedAt:Date.now()-5000,tokens:900,estimated:true,streaming:false})
   term.toolCounts={read:2,search:0}
   term.renderInput()
-  const frame1=(term._frameLines||[]).join('\n')
+  const frame1=stripSgr((term._frameLines||[]).join('\n'))
   assert.ok(frame1.includes('思考中'),'跑着的时候 HUD 应该在: '+JSON.stringify(frame1))
-  assert.ok(frame1.includes('读取 2 个文件'),'跑着的时候工具计数行应该在')
-  term.endRun()
+  assert.ok(!frame1.includes('读取 2 个文件'),'默认收缩成单行状态，不再叠计数行: '+JSON.stringify(frame1))
+  term.expanded=true;term.renderInput()
+  assert.ok(stripSgr(term._frameLines.join('\n')).includes('读取 2 个文件'),'Ctrl+O 展开后工具计数行仍在')
+  term.expanded=false;term.endRun()
   const frame2=(term._frameLines||[]).join('\n')
   assert.ok(!frame2.includes('思考中'),'收尾后不许再留思考中: '+JSON.stringify(frame2))
   assert.ok(!frame2.includes('读取 2 个文件'),'收尾后不许再留工具计数行: '+JSON.stringify(frame2))
@@ -403,5 +405,57 @@ test('HUD：工具执行十几秒不误报为模型停顿，真停顿才报',()=
   term._lastStreamAt=Date.now()-15000
   const h2=stripSgr(term._runStatusLines().join('\n'))
   assert.ok(h2.includes('等模型响应')&&h2.includes('停顿 15s'),'真停顿仍要报')
+ }finally{close()}
+})
+
+test('任务树卡片：区分欧迪/乔恩角色、状态色克制、动态提示不每 8 秒换广告，开机卡标明分工',()=>{
+ const {term,close}=hudTerm()
+ try{
+  term.setRunStats({active:true,tokens:500,startedAt:Date.now()-1000})
+  term.setTaskTree([
+   {id:'a1',role:'欧迪',label:'查模型路由',action:'正在读取 router.mjs',state:'running',startedAt:Date.now()-5000,tokens:3200},
+   {id:'a2',role:'乔恩',label:'复盘方案',action:'审查证据与盲区',state:'running',startedAt:Date.now()-3000,tokens:0},
+   {id:'a3',role:'欧迪',label:'跑验证',action:'完成',state:'done',startedAt:Date.now()-20000,tokens:1000}
+  ])
+  const plain=stripSgr(term._taskTreeLines().join('\n'))
+  assert.ok(plain.includes('加菲猫')&&plain.includes('欧迪')&&plain.includes('乔恩'))
+  assert.ok(plain.includes('查模型路由')&&plain.includes('复盘方案'))
+  assert.ok(plain.includes('✓'),'完成项有明确勾号')
+  const h1=stripSgr(term._runStatusLines().join('\n'))
+  assert.ok(!h1.includes('Tip:'),'去掉 8 秒轮换 Tip 广告行')
+  const w=welcome(palette(false),110,'D:/work','模型模式',{rows:30}).join('\n')
+  assert.ok(w.includes('欧迪')&&w.includes('乔恩'),'开机卡写明角色分工')
+ }finally{close()}
+})
+
+test('Shimmer 单行状态条：默认只显示当前一个状态、光带扫过亮度变化、换步原地替换、Ctrl+O 才展开多行明细',()=>{
+ const {term,close}=hudTerm()
+ try{
+  term.setTaskTree([
+   {id:'a1',role:'欧迪',label:'查路由',action:'正在读取 router.mjs',state:'running',startedAt:Date.now()-9000},
+   {id:'a2',role:'乔恩',label:'复盘',action:'审查证据与盲区',state:'running',startedAt:Date.now()-4000}
+  ])
+  term.setRunStats({active:true,startedAt:Date.now()-12000,tokens:2400})
+  term.toolStart({id:'t1',name:'read',title:'Read',label:'context.mjs'})
+  term.toolCounts={read:3,search:2}
+  term.renderInput()
+  const frame=stripSgr(term._frameLines.join('\n'))
+  assert.ok(frame.includes('正在读取 context.mjs'),'优先显示当前正在执行的工具动作，实际帧：'+frame)
+  assert.ok(!frame.includes('加菲猫 统筹')&&!frame.includes('检索 2 个模式')&&!frame.includes('Ctrl+O 看明细'),'默认收起任务树/计数/Tip，实际帧：'+frame)
+  const statusLines=term._frameLines.filter(l=>stripSgr(l).includes('✻'))
+  assert.equal(statusLines.length,1,'状态区只有一行 ✻ 状态条')
+  const s0=stripSgr(term._shimmerPaint('正在读取 context.mjs',0))
+  const s1=stripSgr(term._shimmerPaint('正在读取 context.mjs',750))
+  assert.equal(s0,'正在读取 context.mjs')
+  assert.equal(s0,s1,'扫光只改颜色不改文字内容')
+  const c0=term._shimmerPaint('正在读取 context.mjs',0),c1=term._shimmerPaint('正在读取 context.mjs',750)
+  assert.notEqual(c0,c1,'同一文本在不同时刻有扫光动画')
+  term.toolEnd({id:'t1',ok:true,resultSummary:'ok'})
+  term.renderInput()
+  const frame2=stripSgr(term._frameLines.join('\n'))
+  assert.ok(frame2.includes('乔恩')&&!frame2.includes('正在读取 context.mjs'),'工具做完后上一行消失，切换为在跑搭档状态：'+frame2)
+  term.expanded=true
+  term.renderInput()
+  assert.ok(stripSgr(term._frameLines.join('\n')).includes('加菲猫 统筹'),'Ctrl+O 展开后仍能看到完整任务树')
  }finally{close()}
 })

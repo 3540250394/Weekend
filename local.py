@@ -12,7 +12,9 @@ def main():
   path=found[0]
  path=path.resolve()
  cache=Path.home()/'.weekend'/'ollama';cache.mkdir(parents=True,exist_ok=True)
- tag='wk-'+hashlib.sha256(f'{path}:{path.stat().st_mtime_ns}'.encode()).hexdigest()[:12]
+ # 本地 Ollama 上下文窗口与 provider.mjs / context.mjs 默认 16384 对齐，避免 Modelfile 4096 截断长上下文
+ num_ctx=int(os.environ.get('WK_WINDOW_TOKENS') or os.environ.get('WK_CONTEXT_WINDOW') or '16384')
+ tag='wk-'+hashlib.sha256(f'{path}:{path.stat().st_mtime_ns}:{num_ctx}'.encode()).hexdigest()[:12]
  with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
  env=dict(os.environ,OLLAMA_HOST=f'127.0.0.1:{port}',OLLAMA_NO_CLOUD='1',OLLAMA_MODELS=str(cache),WK_PORT=str(port),WK_MODEL=tag)
  server=sp.Popen(['ollama','serve'],env=env,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
@@ -25,7 +27,7 @@ def main():
   if sp.run(['ollama','show',tag],env=env,stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode:
    print('首次导入本地模型，缓存位置：',cache,flush=True)
    with tempfile.TemporaryDirectory() as d:
-    f=Path(d)/'Modelfile';f.write_text(f'FROM {path.as_posix()}\nPARAMETER num_ctx 4096\n',encoding='utf8')
+    f=Path(d)/'Modelfile';f.write_text(f'FROM {path.as_posix()}\nPARAMETER num_ctx {num_ctx}\n',encoding='utf8')
     sp.run(['ollama','create',tag,'-f',str(f)],env=env,check=True)
   return sp.call(['node','--disable-warning=ExperimentalWarning',str(root/'main.mjs')],env=env)
  finally:

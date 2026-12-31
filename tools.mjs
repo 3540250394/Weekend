@@ -8,7 +8,9 @@ import {CODEX_TOOL_SPECS,CODEX_TOOL_NAMES,validateCodexToolCall,attachCodexTools
 import {resolvePermissions} from './src/approval.mjs'
 const execFileAsync=promisify(execFile)
 const MAX_READ=65536
-const DEFAULT_PERMS={read:'allow',write:'ask',command:'ask',network:'deny',room:'allow',member:'allow',delegate:'allow',agent:'allow',action:'allow',send_message:'allow',task_stop:'allow',task_list:'allow'}
+// 默认权限表：写/命令/派生代理/宿主变更类动作默认 ask（逐次审批），审批失败一律关闭（fail-closed）。
+// task_list/read_result 为纯本地只读查询保持 allow；mcp 键供 runGate/agent-loop 的 MCP 权限钩子读取。
+const DEFAULT_PERMS={read:'allow',write:'ask',command:'ask',network:'deny',mcp:'allow',room:'ask',member:'ask',delegate:'ask',agent:'ask',action:'ask',send_message:'ask',task_stop:'ask',task_list:'allow'}
 // 白名单命令：固定可执行文件与固定参数；不接受任意 shell。
 const COMMANDS={ 'node-version':{run:()=>[process.execPath,['--version']],label:'node --version'} }
 export const TOOL_SPECS=[
@@ -83,7 +85,8 @@ export function validateToolCall(q){
  }
  return true
 }
-export function tools(root,approve=async()=>{},opts={}){
+// 审批回调默认拒绝：未显式传入 approve 时任何 ask 操作一律不放行（P0-3 fail-closed）
+export function tools(root,approve=async()=>false,opts={}){
  root=fs.realpathSync(root)
  // 动态权限（函数）每次判定实时取，/ask 中途切档立刻生效；静态对象档预计算，热路径零额外分配。
  const dynPerms=typeof opts.permissions==='function'?opts.permissions:null
@@ -91,7 +94,14 @@ export function tools(root,approve=async()=>{},opts={}){
  const fsp=fs.promises,decoder=new TextDecoder('utf8',{fatal:true,ignoreBOM:true})
  const readCache=new Map() // realpath -> {mtimeMs,size,text}，外部修改按 mtime/size 自动失效
  const realCache=new Map() // cleanPath -> {real,ino}：已验证非符号链接的真实路径，命中后省掉 realpath 系统调用
- const allowed=(k)=>{const p=(dynPerms?resolvePermissions(dynPerms)[k]:perms[k]);if(p==='allow')return true;if(p==='deny')throw Error('权限拒绝：'+k);return 'ask'}
+ const allowed=(k)=>{
+  // 动态权限函数未返回某键时回退 DEFAULT_PERMS（而不是 undefined 被误判），deny 立即抛错，ask 返回待审批标记
+  const raw=dynPerms?resolvePermissions(dynPerms)[k]:perms[k]
+  const p=raw??DEFAULT_PERMS[k]??'ask'
+  if(p==='allow')return true
+  if(p==='deny')throw Error('权限拒绝：'+k)
+  return 'ask'
+ }
  // 可访问范围（来自访问权限配置）：all=整个磁盘，custom=工作根+指定目录，project=只有工作根。
  // 硬禁区（系统目录、回收站、凭据、密钥、隐藏项）哪一档都拒绝，这层不跟着档位走。
  const scopeNow=()=>{const s=(typeof opts.scope==='function'?opts.scope():opts.scope)||'all';return ['all','custom','project'].includes(s)?s:'all'}
@@ -109,8 +119,9 @@ export function tools(root,approve=async()=>{},opts={}){
   }catch{}
   return out
  })()
- // 外部根默认可写：全范围就是"能干活"，只读那一档留给 WK_EXT_WRITE=0
- const extWritable=process.env.WK_EXT_WRITE!=='0'
+ // 外部根默认可写：全范围就是"能干活"，只读那一档留给 WK_EXT_WRITE=0（每次实时读环境变量，支持运行中切换）
+ const extWritableNow=()=>process.env.WK_EXT_WRITE!=='0'
+ const isSensitiveSeg=x=>x.startsWith('.')||x==='..'||/[:\x00-\x1f]|[ .]$/.test(x)||/^(data|node_modules|credentials|secrets?)(\.|$)/i.test(x)||/^(?:[a-zA-Z]:|\/\/|\\\\)/.test(x)
  const rawExtraNow=()=>{const v=typeof opts.extraRoots==='function'?opts.extraRoots():opts.extraRoots;return Array.isArray(v)?v:[]}
  const extraNow=()=>{const s=scopeNow(),raw=rawExtraNow();return (s==='all'?diskRoots:s==='project'?[]:raw).map(x=>{try{const r=fs.realpathSync(x);return denyPath(r)?null:r}catch{return null}}).filter(Boolean)}
  const insideExtra=p=>extraNow().some(base=>{const r=path.relative(base,p);return !r.startsWith('..')&&!path.isAbsolute(r)})
@@ -124,7 +135,9 @@ export function tools(root,approve=async()=>{},opts={}){
   if(denyPath(raw))return null
   const isAbs=/^(?:[a-zA-Z]:[\\/]|[\\/]{2}|[\\/])/.test(raw)
   const segs=raw.split('/').filter(x=>x&&x!=='.')
-  if(segs.some(x=>x.startsWith('.')))return null
+  // 外部根兜底同样遵守硬禁区：先剥盘符再逐段查隐藏项、ADS 冒号、尾点/尾空格、data/credentials/secrets/node_modules
+  const bodySegs=segs.filter(x=>!/^[a-zA-Z]:$/.test(x))
+  if(bodySegs.some(isSensitiveSeg))return null
   const finish=f=>{
    if(denyPath(f)||!insideExtra(f))return null
    let real;try{real=fs.realpathSync(f)}catch{return {file:f,real:f,exists:false}}
@@ -164,7 +177,7 @@ export function tools(root,approve=async()=>{},opts={}){
   const body=external?rel.replace(/^[a-zA-Z]:\//,''):rel
   const segs=body.split('/').filter(x=>x&&x!=='.')
   for(const x of segs){
-   if(x.startsWith('.')||x==='..'||/[:\x00-\x1f]|[ .]$/.test(x)||/^(data|node_modules|credentials|secrets?)(\.|$)/i.test(x)||(!external&&/^(?:[a-zA-Z]:|\/\/|\\\\)/.test(x)))throw Error('路径不可用')
+   if(isSensitiveSeg(x))throw Error('路径不可用')
   }
   return {segs,clean:external?rel:segs.join('/'),abs:external?path.resolve(rel):null}
  }
@@ -172,7 +185,8 @@ export function tools(root,approve=async()=>{},opts={}){
  const cleanKey=n=>{try{return cleanSegs(n).clean}catch{return String(n||'')}}
  // 模型漏写目录只给文件名时，只在用户显式加过的目录里按名找一次，不盲扫整盘
  function findBare(name){
-  if(scopeNow()==='project'||typeof name!=='string'||!name||/[\\/]/.test(name)||name.startsWith('.'))return null
+  // 裸文件名兜底也必须拒绝敏感名（credentials.json 等）与非法段，不能绕过 cleanSegs
+  if(scopeNow()==='project'||typeof name!=='string'||!name||/[\\/]/.test(name)||isSensitiveSeg(name))return null
   for(const base of rawExtraNow()){
    try{
     const f=path.resolve(base,name)
@@ -187,7 +201,9 @@ export function tools(root,approve=async()=>{},opts={}){
  function locate(name,opts={}){
   try{return locateInner(name,opts)}catch(e){
    if(!['路径不可用','越界或链接'].includes(e.message))throw e
-   if(opts.create&&!extWritable)throw e
+   if(opts.create&&!extWritableNow())throw e
+   // 敏感目录/文件名一旦被 cleanSegs 明确拒绝（如 data/x.txt、credentials.json），禁止再走外部根兜底洗白
+   try{cleanSegs(name)}catch(cleanErr){if(cleanErr.message==='路径不可用'&&!isAbsName(name))throw cleanErr}
    const bare=findBare(name);if(bare)return bare
    const ex=locateExtra(name,opts);if(ex)return ex
    throw e
@@ -207,7 +223,9 @@ export function tools(root,approve=async()=>{},opts={}){
  async function locateAsync(name,opts={}){
   try{return await locateAsyncInner(name,opts)}catch(e){
    if(!['路径不可用','越界或链接'].includes(e.message))throw e
-   if(opts.create&&!extWritable)throw e
+   if(opts.create&&!extWritableNow())throw e
+   // 与 locate 同步逻辑一致：相对路径敏感段被拒后绝不进外部兜底
+   try{cleanSegs(name)}catch(cleanErr){if(cleanErr.message==='路径不可用'&&!isAbsName(name))throw cleanErr}
    const bare=findBare(name);if(bare)return bare
    const ex=locateExtra(name,opts);if(ex)return ex
    throw e
@@ -270,7 +288,8 @@ export function tools(root,approve=async()=>{},opts={}){
   const p=allowed(kind)
   if(p==='ask'){
    const ok=await approve(detail,signal)
-   if(ok===false)throw Error('操作未获批准，未执行')
+   // fail-closed：只有明确返回 true 才算批准；undefined/null/false 一律视为拒绝并打 DENIED 码供上层识别
+   if(ok!==true){const err=Error('操作未获批准，未执行');err.code='DENIED';throw err}
    return ok
   }
   return undefined
@@ -325,12 +344,12 @@ export function tools(root,approve=async()=>{},opts={}){
    return (await execFileAsync(...c.run(),{cwd:root,env:{},signal,timeout:5000,maxBuffer:4096})).stdout.trim()
   }
   if(q.tool==='cli_hub'){
-   allowed('command')
    const args=Array.isArray(q.args)?q.args:String(q.args||'').trim()?String(q.args).split(/\s+/):[]
    const label='cli-hub '+[q.action,q.name,...args].filter(Boolean).join(' ')
    const risk=classifyRisk(q.action,args)
    if(risk==='danger')return formatHubResult({action:q.action,risk,command:label,output:'危险操作，已拦下；需用户明确确认后才可执行'})
-   if(risk==='caution')await checkPerm('command',label+'（风险 caution）',signal)
+   // 统一走 checkPerm：command=deny 拒绝一切、command=ask 弹审批、command=allow 免审；不再裸调 allowed('command') 丢返回值
+   await checkPerm('command',label+'（风险 '+risk+'）',signal)
    await tick(signal)
    const r=await cliHub({action:q.action,name:q.name||'',args,cwd:root,signal})
    return formatHubResult(r)
@@ -380,6 +399,9 @@ export function tools(root,approve=async()=>{},opts={}){
   if(q.tool==='edit'||q.tool==='patch'){
    const edits=q.tool==='edit'?[{old:q.old,new:q.new}]:q.edits
    const before=readRaw(q.path),text=before.text,ver=sha(text)
+   // WK_EXT_WRITE=0 外部只读承诺对 edit/patch 同样生效（旧实现只拦 write create，导致外部文件被改且留下 .bak）
+   const relToRoot=path.relative(root,before.f)
+   if((relToRoot.startsWith('..')||path.isAbsolute(relToRoot))&&!extWritableNow())throw Error('外部目录只读（WK_EXT_WRITE=0），拒绝修改 '+q.path)
    if(text.length>MAX_READ)throw Error('文件超过64 KiB')
    let result=text
    for(const e of edits){
@@ -399,7 +421,8 @@ export function tools(root,approve=async()=>{},opts={}){
   if(q.tool==='room'||q.tool==='member'||q.tool==='delegate'||q.tool==='agent'||q.tool==='action'||q.tool==='send_message'||q.tool==='task_stop'||q.tool==='task_list'){
    const host=opts.host
    if(!host||typeof host[q.tool]!=='function')throw Error('宿主能力未连接：'+q.tool)
-   if(['room','member','delegate','agent'].includes(q.tool))await checkPerm(q.tool,`${q.tool} ${q.action||q.name||q.description||''}`,signal)
+   // 全部宿主工具统一过权限检查：deny 一定拦截，ask 一定弹审批（旧版漏掉 action/send_message/task_stop/task_list）
+   await checkPerm(q.tool,`${q.tool} ${q.action||q.name||q.description||q.task_id||q.to||''}`,signal)
    await tick(signal)
    const out=await host[q.tool](q,signal)
    return typeof out==='string'?out:JSON.stringify(out)
@@ -407,5 +430,7 @@ export function tools(root,approve=async()=>{},opts={}){
   throw Error('未知工具')
  }
  // Codex 5 工具叠在原 execute 之上：非 Codex 调用原样走周末原生沙箱
- return attachCodexTools(run,{root,approve,opts})
+ // 注意：opts 里已有的 scope（可能是函数）原样透传，仅当调用方完全没传 scope 时才补 scopeNow，避免覆盖显式 project 档
+ // scope 传 null/undefined 都统一补 scopeNow（默认 all），避免 agent-loop 默认 scope=null 导致 codex 端掉回 project（P0 scope 不一致）
+ return attachCodexTools(run,{root,approve,opts:{...opts,scope:opts.scope==null?scopeNow:opts.scope}})
 }

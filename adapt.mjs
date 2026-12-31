@@ -289,7 +289,7 @@ export function adapt({db,dir,memory,abilities,now=Date.now,persona=DEFAULT_PERS
   return item(rawItem(itemId))
  }
  function remember({text,domain='method',source='user',condition={},counterexample=null,gapId=null,name=null,actor='user',reason='用户明确事实'}={}){
-  if(!memory)throw Error('adapt needs memory for L1')
+  if(!memory)throw Error('旧版分域记忆已随 Hy-Memory 切换下线：L1 自适配记忆项停用（日常长期记忆请用 /memory add 原话）')
   guardPersona(text+' '+(counterexample??''),persona)
   const clean=redact(text,dir),ce=counterexample?redact(counterexample,dir):null
   const mr=memory.add(domain,clean,{source,condition,counterexample:ce})

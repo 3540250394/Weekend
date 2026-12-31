@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto'
+import {diffLines} from './src/edit-diff.mjs'
 // P2-11 成品版本核心：成品独立于聊天，版本链 parent→v，乐观锁并发冲突，
 // 快照/差异/预览/导出、按段采纳、历史恢复成新版本、交接。历史只追加不改写。
 export function artifacts(db){
@@ -30,18 +31,9 @@ export function artifacts(db){
  function snapshot(id,v){return {...version(id,v)}}
  function preview(id,v=head(id)){return version(id,v).text}
  function exportText(id,v=head(id)){return version(id,v).text}
- // 行级 LCS 差异，输出 =/-/+ 序列。
+ // 行级 LCS 差异，输出 =/-/+ 序列（复用 edit-diff 的 LCS，不限制行数）。
  function diff(id,a,b){
-  const A=version(id,a).text.split('\n'),B=version(id,b).text.split('\n')
-  const n=A.length,m=B.length,dp=Array.from({length:n+1},()=>new Array(m+1).fill(0))
-  for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)dp[i][j]=A[i]===B[j]?dp[i+1][j+1]+1:Math.max(dp[i+1][j],dp[i][j+1])
-  const out=[];let i=0,j=0
-  while(i<n&&j<m){if(A[i]===B[j]){out.push({t:'=',line:A[i]});i++;j++}
-   else if(dp[i+1][j]>=dp[i][j+1]){out.push({t:'-',line:A[i]});i++}
-   else{out.push({t:'+',line:B[j]});j++}}
-  while(i<n)out.push({t:'-',line:A[i++]})
-  while(j<m)out.push({t:'+',line:B[j++]})
-  return out
+  return diffLines(version(id,a).text,version(id,b).text,{max:Infinity}).map(r=>({t:r.sign===' '?'=':r.sign,line:r.text}))
  }
  function paragraphs(text){return text.split(/\n{2,}/)}
  // 按段采纳：只取指定版本的若干段生成新版本（如 v2 后两段 → v4）。

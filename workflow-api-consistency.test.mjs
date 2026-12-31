@@ -10,36 +10,36 @@ import {createAgentRuntime} from './src/agents.mjs'
 const tmp=t=>{const p=mkdtempSync(join(tmpdir(),'wk-api-'));t.after(()=>rmSync(p,{recursive:true,force:true}));return p}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 
+// 原断言把「prompt 含分析二字 + tokenBudget 未到」硬绑成 1+3 次强制续推，等于把预算上限当 KPI 逼模型烧钱（审计 P1-12）。
+// 修正为：深挖提示共用 nudges<3 闸门时每轮最多新增 1 条 nudge；单纯 tokenBudget 未花满不再反复催模型扩写。
 test('agent-loop / 预算续推与交付扩张共用闸门，同一轮不重复注入相似 nudge',async t=>{
  const root=tmp(t),ac=new AbortController()
  const seen=[]
  let calls=0
- const out=await agent({root,prompt:'分析这段代码',signal:ac.signal,tokenBudget:1000,returnMeta:true,
+ const out=await agent({root,prompt:'完整深入分析这段代码',minDeepChars:500,signal:ac.signal,tokenBudget:1000,returnMeta:true,
   generate:async messages=>{
    calls++
-   const nudges=messages.filter(m=>m.role==='user'&&/这轮交付太短|低于预算/.test(String(m.content??'')))
+   const nudges=messages.filter(m=>m.role==='user'&&/这轮交付太短|请检查一遍上述交付|低于预算/.test(String(m.content??'')))
    seen.push(nudges.length)
    assert.ok(nudges.length-(seen[calls-2]??0)<=1,'每轮新增最多一条推进指令')
    assert.ok(messages.filter(m=>m.role==='assistant'&&!String(m.content??'').trim()).length===0,'不得写入空 assistant 消息')
    return {content:'短答',usage:{total_tokens:10}}
   }})
  assert.equal(out.reason,'completed')
- assert.equal(calls,4,'1 次初答 + 3 次统一续推上限')
- assert.deepEqual(seen,[0,1,2,3])
+ assert.ok(calls<=4,'续推总次数不超过 1 次初答 + 3 次闸门上限')
+ assert.deepEqual(seen,[0,1,2,3].slice(0,calls),'每轮新增 nudge 单调递增且每次最多 1 条')
 })
 
-test('agent-loop / 预算续推单机制同样受统一上限约束',async t=>{
+test('agent-loop / tokenBudget 是预算上限而不是必须花够的 KPI',async t=>{
  const root=tmp(t),ac=new AbortController()
  let calls=0
  const out=await agent({root,prompt:'短答',signal:ac.signal,tokenBudget:1000,returnMeta:true,
-  generate:async messages=>{
+  generate:async()=>{
     calls++
-    const n=messages.filter(m=>m.role==='user'&&/低于预算/.test(String(m.content??''))).length
-    assert.ok(n<=3,'预算推进总数受统一上限约束')
-    return {content:'一点点',usage:{total_tokens:10}}
+    return {content:'完整回答：事已办完。',usage:{total_tokens:10}}
    }})
  assert.equal(out.reason,'completed')
- assert.equal(calls,4)
+ assert.ok(calls<=2,'预算没花满最多触发 1 次完整性确认，绝不反复催模型烧钱')
 })
 
 test('createAgentRuntime / 审批挂起的 task.promise 可 await，批准后解析到终态',async t=>{

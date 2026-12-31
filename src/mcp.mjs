@@ -157,12 +157,20 @@ export function createMcpRegistry({root,home,managed=null,spawnFn=spawn,fetchFn=
   }
   return parts.length?'\n# MCP Server Instructions（连接状态可能随时变化，不缓存）\n'+parts.join('\n'):''
  }
- async function call(name,args={}){
+ async function call(name,args={},signal){
   const hit=toolMap.get(name)
   if(!hit)throw Error('未知 MCP 工具：'+name)
   const rec=records.get(hit.server)
   if(!rec||rec.state!=='connected'||!rec.client)throw Error('MCP 服务器未连接：'+hit.server)
-  return rec.client.rpc('tools/call',{name:hit.raw,arguments:args&&typeof args==='object'?args:{}})
+  // 支持 AbortSignal：MCP 服务挂死不响应时，用户 /stop 或任务超时能立即中止等待，不再卡满 80 分钟
+  const p=Promise.resolve(rec.client.rpc('tools/call',{name:hit.raw,arguments:args&&typeof args==='object'?args:{}}))
+  if(!signal)return p
+  signal.throwIfAborted?.()
+  return new Promise((resolve,reject)=>{
+   const onAbort=()=>{signal.removeEventListener('abort',onAbort);reject(signal.reason instanceof Error?signal.reason:Object.assign(Error('已中止'),{name:'AbortError'}))}
+   signal.addEventListener('abort',onAbort,{once:true})
+   p.then(v=>{signal.removeEventListener('abort',onAbort);resolve(v)},e=>{signal.removeEventListener('abort',onAbort);reject(e)})
+  })
  }
  function disable(name){const r=records.get(name);if(!r)throw Error('未知 MCP 服务器：'+name);try{r.client?.close()}catch{};r.client=null;r.config.disabled=true;r.state='disabled';buildIndex();return r}
  async function enable(name){const r=records.get(name);if(!r)throw Error('未知 MCP 服务器：'+name);r.config.disabled=false;return connect(name)}

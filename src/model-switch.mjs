@@ -7,6 +7,22 @@ export function isChatModel(id){
  return true
 }
 export function filterChatModels(rows=[]){return (rows||[]).map(x=>String(x)).filter(isChatModel)}
+// 已知模型真实上下文窗口（保守值，不含后缀日期变体），切模型时同步刷新 ctxConfig.windowTokens（P1-25）。
+const KNOWN_WINDOWS={
+ 'claude-opus-5-5':200000,
+ 'deepseek-v4.1-flash-1214':128000,
+ 'gemini-4-hydrogen':200000,
+ 'gpt-6.3-astra':272000,
+}
+export function windowForModel(name,fallback=128000){
+ const n=String(name||'').trim().toLowerCase()
+ if(!n)return fallback
+ for(const [k,v] of Object.entries(KNOWN_WINDOWS))if(n===k||n.startsWith(k+'-')||n.startsWith(k+':'))return v
+ // 显式带 -8k / -32k / -64k / -128k / -200k 窗口标记的模型按标记识别
+ const m=/[-_]window[-_]?(\d+)k|[-_](8|16|32|64|128|200)k(?:$|[-_:])/.exec(n)
+ if(m){const k=Number(m[1]||m[2]);if(k>0)return k*1024}
+ return fallback
+}
 // 切换模型的纯逻辑：只做字符串解析和清单排版，不碰网络也不改 env，方便单测。
 // 序号（1 起）/ 唯一前缀 → 真名；匹配不到就原样当名字用（服务商可能上了清单里没有的新模型）。
 export function resolveModel(want,rows=[]){

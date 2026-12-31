@@ -154,7 +154,11 @@ export function createSessionRegistry(){
   const s={id,child,buffer:'',maxOutputBytes,exitCode:null,exitSignal:null,closed:false,waiters:new Set()}
   child.stdout?.on('data',c=>{appendBuf(s,c.toString('utf8'));for(const w of s.waiters)w()})
   child.stderr?.on('data',c=>{appendBuf(s,`[stderr] ${c.toString('utf8')}`);for(const w of s.waiters)w()})
-  child.once('close',(code,signal)=>{s.exitCode=code;s.exitSignal=signal;s.closed=true;for(const w of s.waiters)w()})
+  // 必须监听 child.stdin 的 error：向已退出进程的管道写入会异步触发 EPIPE，
+  // 不监听会以未捕获 'error' 事件直接崩掉整个 Weekend 宿主进程（P1-A1）。
+  child.stdin?.on('error',e=>{appendBuf(s,`[stdin error] ${e.message}`);s.stdinClosed=true;for(const w of s.waiters)w()})
+  child.stdin?.on('close',()=>{s.stdinClosed=true})
+  child.once('close',(code,signal)=>{s.exitCode=code;s.exitSignal=signal;s.closed=true;s.stdinClosed=true;for(const w of s.waiters)w()})
   child.once('error',e=>{appendBuf(s,`[spawn error] ${e.message}`);s.closed=true;s.exitCode=-1;for(const w of s.waiters)w()})
   // 中止监听必须覆盖会话整个生命周期：waitSession 只覆盖单次等待，
   // exec_command 返回 session_id 后那次等待已结束并解绑，之后再 abort 就没人杀进程了。
@@ -265,11 +269,13 @@ export function sniffDimensions(buf,mime){
 
 // ── 权限：跟 tools.mjs 的 allowed/checkPerm 同语义 ──
 async function checkPerm(kind,detail,signal,{opts,approve}){
- const p=resolvePermissions(opts.permissions)[kind]??'ask'
+ // 与 tools.mjs DEFAULT_PERMS 对齐：未显式配置 permissions 时 read 默认 allow（strict 档显式传 read:'ask' 仍会每次询问）
+ const p=(opts.permissions!==undefined?resolvePermissions(opts.permissions)[kind]:(kind==='read'?'allow':undefined))??(kind==='read'?'allow':'ask')
  if(p==='allow')return
  if(p==='deny')throw Error('权限拒绝：'+kind)
+ // fail-closed：审批回调返回 undefined/null/false 都不放行，且抛出带 DENIED 码的错误供主循环回传模型
  const ok=await approve(detail,signal)
- if(ok===false)throw Error('操作未获批准，未执行')
+ if(ok!==true){const err=Error('操作未获批准，未执行');err.code='DENIED';throw err}
 }
 
 function codexOpts(opts){
@@ -294,7 +300,7 @@ const imageDiskRoots=()=>{
 const insideAny=(p,bases)=>bases.some(b=>{const r=path.relative(b,p);return !r.startsWith('..')&&!path.isAbsolute(r)})
 
 // ── 执行入口：返回 (q,signal)=>string，可直接替换/包装 agent-loop.mjs:63 的 execute ──
-export function createCodexTools({root,approve=async()=>{},opts={},registry=DEFAULT_REGISTRY,baseExecute=null}={}){
+export function createCodexTools({root,approve=async()=>false,opts={},registry=DEFAULT_REGISTRY,baseExecute=null}={}){
  if(!root)throw Error('createCodexTools 需要 root')
  const realRoot=realpathSync(root)
  const cx=codexOpts(opts)
@@ -361,6 +367,9 @@ export function createCodexTools({root,approve=async()=>{},opts={},registry=DEFA
  async function writeStdin(q,signal){
   signal?.throwIfAborted?.()
   const a=normaliseCodexArgs(q)
+  // 与 exec_command 同一道 shell 总闸：未启用 allowShell 时 write_stdin 也不许借用会话执行命令
+  const shellAllowed=cx.allowShell===true||resolvePermissions(opts.permissions)?.codex_command==='allow'
+  if(!shellAllowed)throw Error('write_stdin 未启用任意 shell（安全默认）：需与 exec_command 相同的 shell 授权')
   const s=registry.sessions.get(a.sessionId)
   if(!s)throw Error(`write_stdin: unknown session_id "${a.sessionId}"`)
   if(s.closed&&!a.chars){
@@ -368,8 +377,19 @@ export function createCodexTools({root,approve=async()=>{},opts={},registry=DEFA
    return JSON.stringify({session_id:a.sessionId,output:s.buffer,exit_code:s.exitCode,closed:true})
   }
   if(a.chars){
+   // 非空输入等于向交互 shell 发命令：必须先过 command 审批（P1-A1）
+   await perm('command',`向交互会话 ${a.sessionId} 写入命令输入：${String(a.chars).slice(0,120)}`,signal)
+   signal?.throwIfAborted?.()
+   if(s.closed||s.stdinClosed||s.stdinError||s.child.stdin?.destroyed||s.child.stdin?.writableEnded){
+    return JSON.stringify({session_id:a.sessionId,output:s.buffer,exit_code:s.exitCode,signal:s.exitSignal,closed:true,note:'会话 stdin 已关闭，本次输入未发送'})
+   }
    s.buffer=''
-   s.child.stdin.write(a.chars+(a.appendNewline?'\n':''))
+   try{
+    s.child.stdin.write(a.chars+(a.appendNewline?'\n':''),err=>{if(err){s.stdinClosed=true;s.stdinError=err;for(const w of s.waiters)w()}})
+   }catch(e){
+    s.stdinClosed=true;s.stdinError=e
+    return JSON.stringify({session_id:a.sessionId,output:s.buffer,exit_code:s.exitCode,closed:true,note:'stdin 写入失败：'+e.message})
+   }
   }
   const r=await registry.waitSession(s,{timeoutMs:a.yieldTimeMs??cx.defaultYieldTimeMs,waitForExit:a.waitForExit??false,pattern:a.pattern??null,signal})
   if(signal?.aborted)throw Error('已中止')
@@ -454,7 +474,7 @@ export function createCodexTools({root,approve=async()=>{},opts={},registry=DEFA
 
 // 包装器版：把 Codex 工具叠在 Weekend 原生 execute 之上，非 Codex 调用原样透传
 const CODEX_NAME_BY_LOWER=new Map([...CODEX_TOOL_NAMES].map(n=>[n.toLowerCase(),n]))
-export function attachCodexTools(baseExecute,{root,approve=async()=>{},opts={},registry=DEFAULT_REGISTRY}={}){
+export function attachCodexTools(baseExecute,{root,approve=async()=>false,opts={},registry=DEFAULT_REGISTRY}={}){
  if(typeof baseExecute!=='function')throw Error('attachCodexTools 需要 baseExecute 函数')
  const codexExecute=createCodexTools({root,approve,opts,registry})
  return async (q,signal)=>{
