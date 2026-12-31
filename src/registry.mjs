@@ -59,7 +59,7 @@ export const ACTIONS=[
  {id:'cli',cmds:['cli'],args:'[list|search|info|install|help|run|preview|status] [名称] [参数…]',label:'外部软件 CLI 调度',group:'能力',help:'/cli search cad · /cli info freecad · /cli install freecad · /cli help freecad · /cli run freecad --json ...'},
  {id:'doctor',cmds:['doctor'],args:'',label:'环境诊断',group:'设置',help:'/doctor 环境与依赖诊断'},
  {id:'model',cmds:['model'],args:'[list|序号|名字|--temp|tag|base|main|price|group]',label:'切换模型',group:'设置',help:'/model 列候选（带标记、标出主力与执行底座、带单价）· /model 3 或 /model claude-opus-5-5 切换，切完下一句生效、远程写回 模型.txt；只想这一次用就加 --temp，不动 模型.txt · /model main <序号|名字> 把模型设为主力（开机默认就是它，不用每次敲 /model），/model main off 取消 · /model price 看实际单价（已乘分组倍率），/model price refresh 从网关重拉单价与分组 · /model group <通道名> 设走哪条通道（如 Antigravity_Cheap，账单上那个 0.73x），同一模型换通道能差 8 倍 · /model tag <序号|名字> <标记> 给模型打标记（如 持续模式与小说），标记里写「主力」也会顺手设成主力，/model tag 看全部、尾部 off 清除 · /model base <序号|名字> 设执行底座（子代理/车道/群聊走它），/model base off 跟回主模型；标记、主力、分组与底座存在 WK_HOME/models.json'},
- {id:'bare',cmds:['bare','clean','无痕'],args:'',label:'无痕会话',group:'设置',help:'/bare 切无痕（省钱模式）：不背人格档案、不注入记忆、不塞内置功能目录、不继承历史，每轮上限压到 24k，工具只留读/写/改/命令；聊天和写代码够用，再敲一次退出'},
+ {id:'bare',cmds:['bare','clean','无痕'],args:'',label:'无痕会话',group:'设置',help:'/bare 进无痕：人格档案、主提示词、工具照旧，只把「攒下的记忆」和「之前那一大坨上下文」留在门外——从这一句起算新的一张纸，记忆库不注入也不写入，每轮上限 24k，省钱但不换人设；再敲一次退出'},
  {id:'connect',cmds:['connect'],args:'能力ID',label:'连接能力',group:'能力',help:'/connect 能力ID 连接已启用能力'},
  {id:'disconnect',cmds:['disconnect'],args:'能力ID',label:'断开能力',group:'能力',help:'/disconnect 能力ID 断开连接'},
  {id:'call',cmds:['call'],args:'能力ID 工具 [JSON]',label:'调用工具',group:'能力',help:'/call 能力ID 工具 [JSON参数] 调用已授权工具'},

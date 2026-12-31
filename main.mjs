@@ -23,6 +23,7 @@ import {resolveModel,modelListText,writeModelName,filterChatModels} from './src/
 import {loadModelConfig,saveModelConfig,setTag,tagOf,setExec,execModel,setMain,mainModel,setGroup,resolveByTag,guideMode} from './src/model-tags.mjs'
 import {priceOf,costOf,usageLine,formatCost,setPrices,dynamicPrices,fetchPricing,setGroups,groups,setActiveGroup,activeGroup,groupRatio,rawPriceOfModel,setModelGroups,groupApplies,modelGroups} from './src/model-cost.mjs'
 import {helpText,completerFor,lookup,canonical,AI_BLOCKED} from './src/registry.mjs'
+import {identityFor,BARE_SOFT_CAP,promptFor as barePrompt} from './src/bare.mjs'
 import {buildContext,parseCompressRule,filterRevoked,createResultStore} from './src/context.mjs'
 import {parseCompactInstruction,compactMessages,conversationTokens} from './compact.mjs'
 import {cliHub,formatHubResult,CLI_HUB_ACTIONS} from './src/cli-hub.mjs'
@@ -374,14 +375,9 @@ const feishuAssistant=createFeishuAssistant({
  ...(process.env.WK_FEISHU_REFLECT_MODEL==='1'&&process.env.WK_MODEL?{generate:execGenerate()}:{})
 })
 
-// 无痕会话：不背人格档案、不注入记忆、不塞功能目录、不继承历史，每轮只花该花的钱。
-// 聊天问一句、改段代码，本来就不需要把一个私人助理的全部设定每轮重发一遍。
+// 无痕会话：人格与主提示词照旧，只把「我攒下的那些记忆」和「之前那一大坨上下文」留在门外。
+// 加菲猫还是加菲猫，只是不再每轮把整个记忆库和十三万 token 的旧账重新背一遍。
 let bareMode=false
-// 无痕的第二档：连历史都不带（一次性问答用）。默认只砍人格与记忆，历史留着好改代码。
-let bareFresh=false
-// 无痕下只留真正用得上的手：读、列、搜、写、改、跑命令。其余（目标/计划/群聊/记忆/训练）一律不塞。
-const BARE_TOOL_NAMES=new Set(['read','list','search','write','edit','patch','command'])
-const bareTools=()=>TOOL_SPECS.filter(t=>BARE_TOOL_NAMES.has(String(t.name??t.function?.name)))
 function autoMemoryOff(){try{return hub.db.prepare("SELECT v FROM wk_pref WHERE k='auto_memory'").get()?.v==='off'}catch{return false}}
 function autoRemember(text,r=room){
  if(bareMode)return null
@@ -618,11 +614,7 @@ function forkFrom(it,ctx){
  const kept=sessions.get(id).messages,dropped=ctx.msgs.length-cut
  show(`── 已从 #${cut} 分叉：新会话「${sessions.get(id).title}」接上 ${kept} 条上文，从这句起 ${dropped} 条留在原会话；原话已填进输入行，改完回车即可重问（/resume 可切回原会话）`)
 }
-// 提示符就是最显眼的界面位：开了无痕，输入框前面必须一眼看得见，别让人以为还在正常模式烧钱。
-function promptFor(r=''){
- const base=(r||room||'私聊')+' > '
- return bareMode?('无痕'+(bareFresh?'·单次':'')+' · '+base):base
-}
+function promptFor(r=''){return barePrompt(r||room||'私聊',bareMode)}
 function switchTo(r){for(const id of term.live.keys())term.cancelLive(id);room=r;channel(r);term.setPrompt(promptFor(r));term.resetStreams();syncQuiz();if(!term.ttty)showRecent();else show(`── ${r}`)}
 function discard(lane){
  const api=channel(job.room).members[lane.name].api
@@ -735,7 +727,7 @@ async function run(type,arg,opts={}){
    const prior=history.get(scopeKey(r))||[]
    const localPol={...ctxConfig,rules:rulesFor(hub.db,r),layers:{...roomLayers(hub.db,r),...ctxConfig.layers}}
    const lens=unveil(arg,prior,r==='私聊'?path.join(homeDir,'reflection'):null)
-   await readyMcp;const guiding=guideMode(process.env.WK_MODEL,modelCfg);const bareCtx=bareMode?{...localPol,softCapTokens:24000}:localPol;const text=await runAgent({root,prompt:arg,generate:ollama(()=>process.env.WK_MODEL||''),toolList:bareMode?bareTools():(guiding?filterGuideTools(TOOL_SPECS):undefined),bare:bareMode,fresh:bareFresh,permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:+(process.env.WK_MAX_ROUNDS||500)||500,identity:bareMode?'':(r==='私聊'?person.profile():'你是加菲猫，群聊助理。')+'\n'+recall(r)+(guiding?'\n'+GUIDE_SYSTEM:''),history:(bareMode&&bareFresh)?[]:lens.history,updates:j.updates,context:bareCtx,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{if(!bareMode&&(built?.plan?.compressed||built?.plan?.triggered))recordCompression(hub.db,built.plan,{room:r})},onUsage:reportUsage,
+   await readyMcp;const guiding=guideMode(process.env.WK_MODEL,modelCfg);const bareCtx=bareMode?{...localPol,softCapTokens:BARE_SOFT_CAP}:localPol;const text=await runAgent({root,prompt:arg,generate:ollama(()=>process.env.WK_MODEL||''),toolList:guiding?filterGuideTools(TOOL_SPECS):undefined,permissions:()=>approvalPerms(approvalMode),extraRoots:()=>accessCfg.extraRoots,signal,host:hostTools,mcp,agents,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:+(process.env.WK_MAX_ROUNDS||500)||500,identity:identityFor({bare:bareMode,profile:r==='私聊'?person.profile():'你是加菲猫，群聊助理。',memory:bareMode?'':recall(r),guide:guiding?GUIDE_SYSTEM:''}),history:lens.history,updates:j.updates,context:bareCtx,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{if(!bareMode&&(built?.plan?.compressed||built?.plan?.triggered))recordCompression(hub.db,built.plan,{room:r})},onUsage:reportUsage,
     askUser:async(q,sig)=>{
      const res=await feedbackHub.ask(q,{signal:sig,room:r,timeoutMs:+(process.env.WK_ASK_TIMEOUT_MS||600000)||600000})
      if(Array.isArray(res.answers))for(const a of res.answers)j.askAnswers.push(`${a.question} → ${a.skipped?'（跳过）':(a.other||a.answer)}${a.notes?`（见解：${a.notes}）`:''}`)
@@ -1477,15 +1469,15 @@ s=s.trim();if(!s)return term.prompt()
  }
  if(cmd==='/bare'||cmd==='/clean'||cmd==='/无痕'){
   const how=(arg||'').trim().toLowerCase()
-  if(bareMode&&/^(off|no|exit|退出|关)$/i.test(how)){bareMode=false;bareFresh=false}
-  else if(!bareMode&&/^(off|no|exit|退出|关)$/i.test(how)){}
-  else if(/^(alone|fresh|once|一次性|不带历史)$/i.test(how)){bareMode=true;bareFresh=!bareFresh}
-  else{bareMode=!bareMode;if(!bareMode)bareFresh=false}
+  if(/^(off|no|exit|退出|关)$/i.test(how))bareMode=false
+  else bareMode=!bareMode
+  // 进来先撕掉旧账：之前攒的那十三万 token 不跟着进新纸，但人格与主提示词一个字都不改。
+  if(bareMode)history.delete(scopeKey(room))
   try{term.setPrompt(promptFor(room))}catch{}
-  if(!bareMode)return show('已退出无痕，恢复加菲猫人格、记忆与完整工具，历史照旧接着来。')
-  return show('已进无痕：不背人格档案、不注入记忆、不塞内置功能目录，固定提示从万把字压到一句话；'
-   +(bareFresh?'这档连历史都不带，每轮只有本轮这一问，最省但记不住上文。':'历史照旧带着，只是压到 24k 上限，改代码这种多轮迭代照样能用。')
-   +'\n再敲 /bare 退出 · /bare alone 切「不带历史」 · /bare off 直接关')
+  if(!bareMode)return show('已退出无痕：记忆注入、旧上下文与自动记记忆都回来了，接着聊。')
+  return show('已进无痕：从这一句起算新的一张纸——之前那些上下文不带过来，记忆库也不往里注、不往里写；'
+   +'人格档案、主提示词、功能目录、工具全都在，加菲猫还是加菲猫。'
+   +'\n每轮上限 '+Math.round(BARE_SOFT_CAP/1000)+'k，滚到那儿自己压；再敲 /bare 退出，/bare off 也是退出')
  }
  if(cmd==='/new'){
   history.delete(scopeKey(room));newConv(hub.db,scopeKey(room));sessions.newSession(room)
@@ -1959,7 +1951,7 @@ term.start()
 if(term.ttty){
  term.home()
  const dir=root.length<24?root:(root.slice(0,2)+'…'+Array.from(root).slice(-Math.min(20,Math.floor(term.cols/2)-4)).join(''))
- const mode=process.env.WK_MODEL?`${bareMode?'无痕':'加菲猫'} · ${process.env.WK_REMOTE?'远程模型':'本地模型'}${!bareMode&&guideMode(process.env.WK_MODEL,modelCfg)?' · 指导':''}`:'加菲猫 · 本地记录'
+ const mode=process.env.WK_MODEL?`${bareMode?'无痕 · ':''}加菲猫 · ${process.env.WK_REMOTE?'远程模型':'本地模型'}${!bareMode&&guideMode(process.env.WK_MODEL,modelCfg)?' · 指导':''}`:'加菲猫 · 本地记录'
  term.printLines(welcome(term.ink,term.cols,dir,mode,{model:process.env.WK_MODEL?(process.env.WK_MODEL+(tagOf(modelCfg,process.env.WK_MODEL)?`「${tagOf(modelCfg,process.env.WK_MODEL)}」`:'')+(priceOf(process.env.WK_MODEL)?` $${priceOf(process.env.WK_MODEL).in}/$${priceOf(process.env.WK_MODEL).out}`:'')+(activeGroup()&&Number.isFinite(groupRatio(activeGroup()))?` ×${groupRatio(activeGroup())} ${activeGroup()}`:'')+(process.env.WK_REMOTE?'（远程）':'（本地）')):'没连模型',access:(APPROVAL_MODES.find(x=>x.id===approvalMode)||{}).label||approvalMode,skin:term.ink.name,rows:term.rows}));term.renderInput()
 }else show(copy.title+'\n'+copy.hello)
 // 开局只留一行状态、一行记忆：细节都能用 /panel /memory /feishu 自己查，

@@ -219,7 +219,7 @@ test('分组倍率：账单上那个 0.73x 必须乘进去，不乘就是报假�
   const p=priceOf('gemini-4-hydrogen')
   assert.ok(Math.abs(p.in-1.095)<1e-6,'$1.5 × 0.73 = $1.095')
   assert.ok(Math.abs(p.out-5.475)<1e-6,'$7.5 × 0.73 = $5.475')
-  // 对账锚点（一条真实账单，已去掉账号与时间）：130,189 入 / 4,699 出 / Antigravity_Cheap 0.73x / $0.168284
+  // 用户真实账单：130,189 入 / 4,699 出 / Antigravity_Cheap 0.73x / $0.168284
   const usd=costOf('gemini-4-hydrogen',130189,4699)
   assert.ok(Math.abs(usd-0.168284)<1e-6,'必须算出账单上的 $0.168284，实得 '+usd)
   // 6.3 走 Codex_Astra（0.15x）：$8/$40 被打到 $1.2/$6，和 hydrogen 几乎同价
@@ -261,32 +261,42 @@ test('体积告警：预扣费 403 里那个 16k 输出上限，调小就能过'
  assert.ok(need(4096)<0.08,'压到 4096 之后押金不到 $0.08，余额见底也能跑')
 })
 
-test('无痕：system 从万把字掉到一百来字，历史也不带进去',async()=>{
+test('无痕：人格与主提示词一个字不少，只有记忆被挡在门外',async()=>{
+ const {identityFor,BARE_SOFT_CAP,promptFor}=await import('./src/bare.mjs')
+ const profile='【人格档案】加菲猫：懒、直白、千层面永远置顶'
+ const memory='【长期记忆】他手上在做 Weekend，讨厌客套'
+ const full=identityFor({profile,memory,guide:'【指导】只审不写'})
+ const bare=identityFor({bare:true,profile,memory,guide:'【指导】只审不写'})
+ assert.ok(full.includes(memory),'正常模式记忆要注入')
+ assert.ok(bare.includes('加菲猫'),'无痕不许把人设砍了——这正是上一版的毛病')
+ assert.ok(bare.includes('千层面'),'主提示词得原样留着')
+ assert.ok(bare.includes('只审不写'),'指导块也是主提示词，不能跟着记忆一起扔')
+ assert.equal(bare.includes(memory),false,'无痕只关记忆这一路')
+ assert.equal(bare.includes('长期记忆'),false,'记忆的壳也不许漏进去')
+ assert.equal(BARE_SOFT_CAP,24000,'新纸也得有上限，不然又滚回十三万')
+ assert.equal(promptFor('私聊',true),'无痕 · 私聊 > ','提示符得一眼看得出来')
+ assert.equal(promptFor('私聊',false),'私聊 > ','退出就得干净复原')
+ assert.equal(promptFor('',true),'无痕 · 私聊 > ','没传频道也别掉成 undefined')
+})
+
+test('无痕：agent 的 system 不再被砍成一句话，identity 只负责拼装',async()=>{
  const {agent}=await import('./agent-loop.mjs')
  const {mkdtempSync,rmSync}=await import('node:fs')
  const {tmpdir}=await import('node:os')
  const {join}=await import('node:path')
- const dir=mkdtempSync(join(tmpdir(),'wk-bare-'))
- const shot=async opts=>{
-  let sys='',count=0
-  const fakeGenerate=async msgs=>{
-   if(!sys){sys=String(msgs[0]?.content||'');count=msgs.length}
-   return {content:'好',toolCalls:null,usage:{prompt_tokens:120,completion_tokens:2},model:'x'}
-  }
-  await agent({root:dir,prompt:'说一句',generate:fakeGenerate,tools:[],maxRounds:1,autoCompact:false,...opts})
-  return {sys,count}
+ const dir=mkdtempSync(join(tmpdir(),'wk-bare2-'))
+ let sys='',count=0
+ const fakeGenerate=async msgs=>{
+  if(!sys){sys=String(msgs[0]?.content||'');count=msgs.length}
+  return {content:'好',toolCalls:null,usage:{prompt_tokens:120,completion_tokens:2},model:'x'}
  }
  try{
-  const oldHistory=Array.from({length:6},(_,i)=>({role:i%2?'assistant':'user',content:'很久以前说过的话'.repeat(40)+i}))
-  const fat=await shot({context:{softCapTokens:24000},identity:'【人格档案】加菲猫喵'.repeat(50),history:oldHistory})
-  const thin=await shot({context:{softCapTokens:24000},bare:true,history:oldHistory})
-  const once=await shot({context:{softCapTokens:24000},bare:true,fresh:true,history:oldHistory})
-  assert.ok(fat.sys.length>1200,'正常模式的 system 怎么也得有上千字：'+fat.sys.length)
-  assert.ok(thin.sys.length<400,'无痕的 system 必须只剩一句话：'+thin.sys.length)
-  assert.ok(fat.sys.length>thin.sys.length*5,'无痕至少得砍掉八成：'+fat.sys.length+' vs '+thin.sys.length)
-  assert.equal(thin.count,8,'无痕默认保历史，改代码要多轮迭代：system + 6 条历史 + 本轮')
-  assert.equal(once.count,2,'/bare alone 才是不带历史：只有 system + 本轮提问两条')
-  assert.equal(/人格档案|加菲猫专属对话规范|内置功能/.test(thin.sys),false,'无痕不许偷偷夹带人格与功能目录')
+  const hist=Array.from({length:4},(_,i)=>({role:i%2?'assistant':'user',content:'上一轮的话'+i}))
+  await agent({root:dir,prompt:'说一句',generate:fakeGenerate,tools:[],maxRounds:1,autoCompact:false,history:hist,identity:'【长期记忆】不该出现在无痕里'})
+  assert.ok(sys.includes('千层面'),'主提示词（PERSONA）必须在 system 里')
+  assert.ok(sys.includes('工作目录'),'工作目录也在')
+  assert.ok(sys.includes('【长期记忆】'),'agent 只管拼装，闸门在宿主 identityFor 那边')
+  assert.equal(count,6,'历史照旧拼进去（无痕要清就在宿主清，不是在 system 里装死）')
  }finally{rmSync(dir,{recursive:true,force:true})}
 })
 
@@ -298,7 +308,7 @@ test('界面：/bare 得在 / 菜单、Tab 补全、help 里都看得见，模�
  const a=ACTIONS.find(x=>x.id==='bare')
  assert.equal(a.cmds[0],'bare')
  assert.equal(a.label,'无痕会话')
- assert.ok(a.help.includes('省钱')&&a.help.includes('24k'))
+ assert.ok(a.help.includes('人格')&&a.help.includes('24k'),'帮助得说清：人格留着，记忆与旧上下文不带，上限 24k')
 })
 
 test('预扣费 403：说人话，指出是余额不够而不是模型坏了或涨价',async()=>{

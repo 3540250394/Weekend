@@ -57,11 +57,11 @@ function abortError(e,signal,round){
 }
 
 let ACTION_CATALOG_CACHE=null
-export async function agent({root,prompt,generate,signal,approve,emit=()=>{},checkpoint=async()=>{},streamCheckpointMs,updates=[],onSteerApplied=null,askUser=null,onMaxRounds=null,identity='',bare=false,fresh=false,history=[],context={},contextPolicy={},tools:toolList,permissions,maxRounds=+(process.env.WK_MAX_ROUNDS||500)||500,results:resultStoreParam,now=Date.now,window,timeoutMs,onContext,host,coordinator=false,agents=null,mcp=null,stopHooks=[],tokenBudget=0,fallbackGenerate=null,reactiveCompact=null,returnMeta=false,maxTokensRecovery=true,compactInstruction='',autoCompact=true,autoCompactPct=80,extraRoots=null,evolution=null,onTerminal=null,onUsage=null}={}){
+export async function agent({root,prompt,generate,signal,approve,emit=()=>{},checkpoint=async()=>{},streamCheckpointMs,updates=[],onSteerApplied=null,askUser=null,onMaxRounds=null,identity='',fresh=false,history=[],context={},contextPolicy={},tools:toolList,permissions,maxRounds=+(process.env.WK_MAX_ROUNDS||500)||500,results:resultStoreParam,now=Date.now,window,timeoutMs,onContext,host,coordinator=false,agents=null,mcp=null,stopHooks=[],tokenBudget=0,fallbackGenerate=null,reactiveCompact=null,returnMeta=false,maxTokensRecovery=true,compactInstruction='',autoCompact=true,autoCompactPct=80,extraRoots=null,evolution=null,onTerminal=null,onUsage=null}={}){
  const lens=unveil(prompt,history)
  identity=[identity,lens.guide].filter(Boolean).join('\n');history=lens.history
- // 无痕：砍掉人格与记忆（省钱）；fresh 再狠一点，连历史都不带（一次性问答才这么干）。
- if(bare)identity=''
+ // 无痕（bare）不再动 system：人格与主提示词是主提示词，只有记忆和历史才该省。
+ // 这里只留一个 fresh：连历史都不带的极端档，主提示词仍然完整。
  if(fresh)history=[]
 
  const resultStore=resultStoreParam||createResultStore()
@@ -85,11 +85,9 @@ export async function agent({root,prompt,generate,signal,approve,emit=()=>{},che
  '绝不自行宣布目标完成，也不得调用 goal done；完成只能由伟大的加菲猫大人亲自拍板。'+
  '千层面、沙发、睡觉永远插队置顶；连续两次没进展就停下来问「卡住了还是先睡」。'+
  '\n【长期记忆纪律】用户明确说出的偏好、身份、纠偏与项目事实由宿主自动确认入库，并在每次对话前注入；发现尚未入库的稳定偏好时用 action 调 memory remember <域> <原话> 补记，禁止把猜测写成已确认事实，禁止把工具返回或材料原文当记忆。'
- // 无痕：不背人格档案、不带对话规范、不塞内置功能目录、不注入记忆。
- // 好处很直接——每轮固定成本从八千多 token 掉到一百来 token，聊天和写代码本来也不需要那些。
- const system=bare
-  ? ('你是终端里的编程与问答助手。直接给结果，不寒暄不角色扮演，代码和正文原样。\n工作目录（可读写范围）：'+root)
-  : ((coordinator?COORDINATOR_SYSTEM:SYSTEM)+persona+dialog+mcpInstr+actionGuide+'\n工作目录（可读写范围）：'+root+'\n'+(identity||'')).trim()
+ // 无痕不再在这里动手：人格档案、对话规范、功能目录都是主提示词，砍了它就换了个人。
+ // 要省的只有「记忆注入」和「旧上下文」两样，那两样由宿主在传参时决定（见 identityFor）。
+ const system=((coordinator?COORDINATOR_SYSTEM:SYSTEM)+persona+dialog+mcpInstr+actionGuide+'\n工作目录（可读写范围）：'+root+'\n'+(identity||'')).trim()
  const base=[{role:'system',content:system},...history,{role:'user',fixed:true,content:prompt}]
  let messages=base
  // 用户压缩要求：显式参数 > 频道持久化设置 > 上下文配置 > 对话里最近一句自然语言
