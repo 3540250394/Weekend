@@ -11,6 +11,7 @@ import {createResultStore, buildContext,DEFAULT_CONTEXT,estimateTokens}  from '.
 import {compactMessages,parseCompactInstruction,resolveCompactInstruction,shouldAutoCompact} from './compact.mjs'
 import {StreamingToolExecutor} from './src/tool-executor.mjs'
 import {AGENT_TOOL_NAMES,COORDINATOR_SYSTEM} from './src/agents.mjs'
+import {GATE_SPECS,GATE_TOOL_NAMES,shouldGateMcp,runGate,indexLine} from './src/mcp-gate.mjs'
 import {aiActionCatalog} from './src/registry.mjs'
 import {TERMINAL_REASONS,DEFAULT_POLICY,createEvolution,verifyPolicy} from './src/workflow.mjs'
 export {TOOL_SPECS,TERMINAL_REASONS,DEFAULT_POLICY,createEvolution,verifyPolicy}
@@ -69,9 +70,12 @@ export async function agent({root,prompt,generate,signal,approve,emit=()=>{},che
  const specs=toolList??TOOL_SPECS
  const allowed=new Set(specs.map(s=>s.name??s.function?.name))
  const mcpSpecs=mcp&&typeof mcp.tools==='function'?mcp.tools():[]
- const mcpNames=new Set(mcpSpecs.map(t=>t.function.name))
+ const mcpNames=new Set(mcpSpecs.map(t=>t.function?.name||t.name).filter(Boolean))
  for(const n of mcpNames)allowed.add(n)
- const native=[...NATIVE_TOOLS,...mcpSpecs].filter(t=>{const n=t.function?.name;return coordinator?AGENT_TOOL_NAMES.has(n):allowed.has(n)})
+ // 按需调取：上百个 MCP 工具的 schema 一轮十几万 token，换成一串索引 + 三个门户工具。
+ const lazyMcp=shouldGateMcp(mcpSpecs)
+ if(lazyMcp)for(const n of GATE_TOOL_NAMES)allowed.add(n)
+ const native=[...NATIVE_TOOLS,...(lazyMcp?GATE_SPECS:mcpSpecs)].filter(t=>{const n=t.function?.name;return coordinator?AGENT_TOOL_NAMES.has(n):allowed.has(n)})
  const limits={...DEFAULT_CONTEXT,...(context||{})}
  const model={...(limits),...(window?{windowTokens:window}:{})}
  // 统一提示：工具规则（Coordinator 模式下替换为编排者身份）+ 人格档案 + 对话规范 + MCP 指令 + 身份材料
@@ -87,7 +91,7 @@ export async function agent({root,prompt,generate,signal,approve,emit=()=>{},che
  '\n【长期记忆纪律】用户明确说出的偏好、身份、纠偏与项目事实由宿主自动确认入库，并在每次对话前注入；发现尚未入库的稳定偏好时用 action 调 memory remember <域> <原话> 补记，禁止把猜测写成已确认事实，禁止把工具返回或材料原文当记忆。'
  // 无痕不再在这里动手：人格档案、对话规范、功能目录都是主提示词，砍了它就换了个人。
  // 要省的只有「记忆注入」和「旧上下文」两样，那两样由宿主在传参时决定（见 identityFor）。
- const system=((coordinator?COORDINATOR_SYSTEM:SYSTEM)+persona+dialog+mcpInstr+actionGuide+'\n工作目录（可读写范围）：'+root+'\n'+(identity||'')).trim()
+ const system=((coordinator?COORDINATOR_SYSTEM:SYSTEM)+persona+dialog+mcpInstr+indexLine(mcpSpecs,{gated:lazyMcp})+actionGuide+'\n工作目录（可读写范围）：'+root+'\n'+(identity||'')).trim()
  const base=[{role:'system',content:system},...history,{role:'user',fixed:true,content:prompt}]
  let messages=base
  // 用户压缩要求：显式参数 > 频道持久化设置 > 上下文配置 > 对话里最近一句自然语言
@@ -361,6 +365,11 @@ export async function agent({root,prompt,generate,signal,approve,emit=()=>{},che
       validateToolCall(q)
       emit('状态','调用 ask_user 发起选择（终端 + 网页反馈面板同步）')
       try{result=await execute(q,signal)}catch(e){signal?.throwIfAborted();result='工具失败：'+e.message}
+      return result
+     }
+     if(lazyMcp&&GATE_TOOL_NAMES.has(entry.name)){
+      emit('状态',`按需调取 MCP：${entry.name}`)
+      result=String(await runGate({name:entry.name,args,mcp,specs:mcpSpecs}))
       return result
      }
      if(mcpNames.has(entry.name)){
