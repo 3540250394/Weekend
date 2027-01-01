@@ -3,7 +3,7 @@
 // 用法: node audit-gate.mjs [--project <dir>] [--adapter <file>] [--repeat N] [--out <report.md>]
 // 退出码: 0 PASS | 1 CONTRACT_FAIL（含压不住的抖动） | 2 IDEA_BLOCKED | 3 找不到契约/适配器
 import { spawnSync } from 'node:child_process'
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -18,7 +18,7 @@ const project = resolve(opt('project', join(HERE, '..')))
 const contractFile = join(HERE, 'audit.contract.mjs')
 const adapterFile = resolve(opt('adapter', join(HERE, 'audit.adapter.mjs')))
 const repeat = Math.max(1, parseInt(opt('repeat', '1'), 10) || 1)
-const outFile = resolve(opt('out', join(project, 'yipai-audit-report.md')))
+const outFile = resolve(opt('out', join(project, 'reports/yipai-audit-report.md')))
 
 if (!existsSync(contractFile)) {
   console.error('找不到契约文件: ' + contractFile)
@@ -104,7 +104,7 @@ if (failed.length) {
 lines.push('', '> 判级顺序：IDEA_BLOCKED > CONTRACT_FAIL > STRESS_FAIL > PASS。别为了过断言改契约里的 verify，改的是 audit.py。')
 
 const text = lines.join('\n') + '\n'
-try { writeFileSync(outFile, text, 'utf8') } catch { }
+try { mkdirSync(dirname(outFile), { recursive: true }); writeFileSync(outFile, text, 'utf8') } catch { }
 process.stdout.write(text)
 
 if (status === 'IDEA_BLOCKED') process.exit(2)

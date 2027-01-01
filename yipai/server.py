@@ -25,7 +25,7 @@ class Handler(CanvasHandler):
     def do_GET(self):
         path=self.path.partition('?')[0]
         if path=='/canvas':
-            return self.story_reply(200,(ROOT.parent/'yipai-编程画布.html').read_bytes())
+            return self.story_reply(200,(ROOT.parent/'yipai/program-canvas.html').read_bytes())
         if path in ('/graph/state','/yipai/program_canvas.js'):
             return super().do_GET()
         if path=='/favicon.ico':
@@ -34,12 +34,12 @@ class Handler(CanvasHandler):
             return
         if path=='/yipai.css':
             try:
-                data=(ROOT.parent/'yipai.css').read_bytes()
+                data=(ROOT.parent/'yipai/styles.css').read_bytes()
             except FileNotFoundError:
                 return self.story_reply(404,{'error':'Missing yipai.css'})
             return self.story_reply(200,data,'text/css')
         if path!='/':return self.story_reply(404,{'error':'没有此页面'})
-        self.story_reply(200,(ROOT.parent/'一拍.html').read_bytes())
+        self.story_reply(200,(ROOT.parent/'yipai/index.html').read_bytes())
     def do_POST(self):
         if self.path in ('/run','/source','/reverse','/plan','/project/save','/project/load','/project/list','/api/cstudio/concept') or self.path.startswith('/graph/'):
             return super().do_POST()

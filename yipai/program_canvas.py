@@ -1017,7 +1017,7 @@ class Handler(BaseHTTPRequestHandler):
             if want.isdigit() and int(want)==st['version']: return self.reply({'changed':False,'version':st['version']})
             return self.reply({'changed':True,'version':st['version'],'db':st['db'],'updated':st['updated'],
                                'log':st.get('log',[])[-8:]})
-        name = {'/':'yipai-编程画布.html','/yipai.css':'yipai.css','/yipai/program_canvas.js':'yipai/program_canvas.js'}.get(u.path)
+        name = {'/':'yipai/program-canvas.html','/yipai.css':'yipai/styles.css','/yipai/program_canvas.js':'yipai/program_canvas.js'}.get(u.path)
         if not name: return self.send_error(404)
         self.reply((ROOT.parent/name).read_bytes(), mime='text/css' if name.endswith('css') else 'text/javascript' if name.endswith('.js') else 'text/html')
     def do_POST(self):

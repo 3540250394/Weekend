@@ -6,11 +6,13 @@
 
 > 一只懒到骨子里的指挥官，一只停不下爪子的执行犬，一个专门唱反调的审查员。喵。
 
+房子也重新收拾过了：以前一屋子东西全摊在客厅地上，现在按职责收进 `src/` 底下十二个抽屉，测试请进 `tests/`，脚本进 `scripts/`，`main.mjs` 只剩两行带路的。加菲猫还是那只加菲猫，只是它想找个文件的时候不用再翻箱倒柜了。
+
 **为什么看了会想装一个：**
 
-- **它是真办事，不是陪你寒暄。** 在终端丢一句需求，或者躺床上用手机飞书吼一句，它自己去查、去改、去跑；活儿多就拆给欧迪它们分头并行，干完了把结果端到你面前。
-- **有人专门盯着它别犯蠢。** 普通 Agent 翻车了只会换个姿势嘴硬。Weekend 把「跑腿」和「审查」拆成两个搭档：乔恩专门复盘卡点、证据和盲区，让下一次跑腿不白跑。
-- **省下来的都是真金白银。** 加菲猫懒，懒得让你多花钱：脏活累活交给便宜模型，记忆只取用得上的，上下文快满了自己收。每一轮花了多少、贵在哪儿，一句话拆给你看。
+- **它是真办事，不是陪你寒暄。** 在终端丢一句需求，或者躺床上用手机飞书吼一句，它自己去查、去改、去跑；活儿多就拆给欧迪它们分头并行，干完了把结果端到你面前。纯寒暄和问“你是谁”这类不挂工具，张嘴就答，不为了摆架子先翻三个文件。
+- **有人专门盯着它别犯蠢。** 普通 Agent 翻车了只会换个姿势嘴硬。Weekend 把「跑腿」和「审查」拆成两个搭档：乔恩专门复盘卡点、证据和盲区，让下一次跑腿不白跑。它自己也会记账：读过哪段、重复啃了几遍、卡在哪个错上，全写在一张随身小白板上；同一段代码读到第二遍，系统会把工具收走让它用已经读到的内容说话。
+- **省下来的都是真金白银。** 加菲猫懒，懒得让你多花钱：脏活累活交给便宜模型，记忆只取用得上的，上下文快满了自己收。工具轮跑太久或者换了路线，贵一点的主模型会接管收尾，不让便宜底座在同一个坑里绕一下午。每一轮花了多少、贵在哪儿，一句话拆给你看。
 - **记事记仇随你，隐私不出这道门。** 你的偏好、踩过的坑，由本地混元 Hy-Memory 记忆模型自动提炼入库（纯本地跑，记事不花一分钱 API 费）；不想让它记的，一键「无痕」——撕掉的是记录纸页，加菲猫还是那只加菲猫。整个跑在你自己电脑上，密钥、聊天和记忆库都留在本地，接云端模型或本地模型随你挑。
 - **不写代码的时候，它是间小说编辑部。** 仓库里自带「一拍」创作工作台，能从一句梗概磨到大纲、人物、分镜和成稿。顺手还能用浏览器里的节点画布折腾想法。
 
@@ -27,6 +29,18 @@
 这一次把仓库整理、脱敏、写配置文档、发布、打 tag 的全程都交给它跑，账单是 3 块；旁边那根柱子是同一天另一套工具的花费（图里为当次实测，不是标价）：
 
 <img src="docs/images/cost.png" width="900" alt="发布任务的实际花费对比">
+
+## 1.5.0 更新了什么
+
+一句话：**代码从摊一桌子收进十二个抽屉，加菲猫也不再原地转圈啃同一份文件。**
+
+- **目录大搬家（生产级分层）**：`src/` 按职责拆成十二个模块——`core`（Agent 循环、上下文预算、压缩、会话存储、门禁）、`cli`（命令分发、模式、设置菜单）、`tools`（本地工具、执行器、MCP）、`tui`（终端渲染、主题、面板）、`agents`（欧迪、乔恩、swarm）、`rooms`（房间与消息流）、`feishu`（飞书机器人与对话）、`llm`（模型接入、切换、计价）、`memory`（混元记忆、行为学习）、`security`（访问控制、审批）、`bootstrap`（启动引导）、`workflow`（工作流引擎）。测试全部进 `tests/`，脚本进 `scripts/`，`main.mjs` 只留两行入口，`wk.cmd` 直接指到 `src/bootstrap/launch.mjs`。同一个人换个抽屉住，功能没少，找东西快了。
+- **失忆重读发动机拆了**：旧 `read` 回包被预算压缩后不再是“头 240 字的假摘要”或者整块消失，而是变成 `【已读记录·read】路径 字符区间/总长 · 原文引用 ref`，明说“这段压了但原文没丢，禁止从零重读，要回看用 `read_result` 按 ref 取”。每轮还塞一张【循环现场白板】PIN：读过哪些文件、哪段区间、重复读了几次、卡在哪个错上，预算再挤也删不掉。
+- **重复读取会真刹车**：read 回包带上 `evidence / overlapPct`，区间重叠 ≥60% 直接贴重复读取警告；同一区间连续两批纯重读，系统收回工具让它用已经读过的内容作答。防打转批次签名也做了参数归一化，改个 `limit`、绝对路径换相对路径再也绕不过去。
+- **收尾链补严**：收尾门卫 hold 的补写轮收回工具（只准用文字补全，不许再读文件）；纯寒暄、问身份这类短句直接走“硬不需要工具”，不挂工具 schema；急刹车同款收回。
+- **主模型重新在场**：混合分工加了接管阈值 `WK_MAIN_TAKEOVER_ROUNDS`（默认 6），工具轮跑超阈值或者 B 脑换过路，就硬切回主模型接管整个工具循环；第 1 轮开局思考、最终成稿仍由主模型亲自来，底座只干中间脏活。
+- **一拍页面收进 `yipai/`**：网页壳统一成 `yipai/index.html`、`program-canvas.html`、`styles.css`，根目录不再摊 html；`yipai/cognition/fixtures.py` 的音频入口改走 `YIPAI_AUDIO` 环境变量。
+- **新增测试** `tests/loop-convergence.test.mjs` 8 条，钉住已读记录占位、重复读警告与刹车、白板 PIN、门卫 hold 收工具、寒暄分流、主模型接管阈值。
 
 ## 1.4.6 更新了什么
 
@@ -372,41 +386,51 @@ Weekend 的主体是一个终端里的 Agent 循环：它把对话、工具调�
 
 ```
 .
-├─ main.mjs                 主程序入口（终端 UI、命令分发）
-├─ agent-loop.mjs           Agent 循环：模型请求 → 工具提案 → 执行 → 回填
-├─ tools.mjs                工具注册表与本地工具实现
-├─ modes.mjs                模式系统（普通、持续、专项模式的切换与提示词装配）
-├─ src/deep.mjs             长文深度交流模式：只读工具白名单、轮次与字数推进、开关解析
-├─ src/feishu-mode.mjs      飞书「长文 + 纯聊」组合模式：开关解析、持久化与模式文案
-├─ adapt.mjs                上下文适配：分层预算、裁剪、压缩
-├─ compact.mjs              上下文压缩策略
-├─ config.mjs               四分路径、TOML 配置、SQLite 迁移、备份
-├─ src/hy-memory.mjs        长期记忆桥接（Hy-Memory 本地服务，支持无痕/禁用开关）
-├─ src/context.mjs          上下文预算、分层压缩与工具结果外置存储
-├─ session.mjs              会话存储
-├─ provider.mjs             模型 provider 抽象
-├─ src/remote-chat.mjs      OpenAI 兼容 Chat Completions 客户端
-├─ terminal.mjs             终端渲染与交互（默认单行 Shimmer 扫光状态条，Ctrl+O 展开明细）
-├─ look.mjs                 皮肤、配色、手点像素猫脸与开机卡排版
-├─ studio.mjs               创作工作台桥接
-├─ feishu_bot.py            飞书机器人（长连接，另一条入口）
-├─ local.py                 本地 Ollama/GGUF 启动器（不联网）
-├─ src/                     模块化子系统：上下文、长期记忆桥接、内置搭档（欧迪执行/乔恩审查）、MCP、委派、访问控制、设置向导、派活台（deck）、workflow、认知记账等
-├─ rules/                   规则目录（仓库只带 AGENTS.md 示例，原稿自备，见下文）
-├─ skills/                  可插拔技能示例
-├─ vue/                     协议驱动的 Vue 渲染包（VueDesigner.vue + 装配规范）
-├─ yipai/                   「一拍」小说/漫画工作台（Python）
-├─ yipai/vue.mjs            单文件 .vue 编译预览 / 打印渲染器规范
-├─ 谱子/                    简谱解析提示词
-├─ wk.cmd                   Windows 启动脚本（远程模型）
-├─ wk-local.cmd             Windows 启动脚本（本地 GGUF 模型）
-├─ 启动一拍.cmd              启动「一拍」本地网页
-├─ 一拍.html / yipai-编程画布.html / yipai.css   前端页面
-├─ mcp.json                 MCP 客户端配置模板
-├─ 模型.txt.example         模型配置文件模板
-├─ hy-memory-e2e.mjs        Hy-Memory 思想驱动记忆 E2E（含陷阱、预算与增长惩罚）
-├─ memory-stress-e2e.mjs    记忆压力集（边界、洪泛、敏感信息过滤）
-└─ *.test.mjs               测试（node --test）
+├─ main.mjs                     薄入口：加载环境后交给 src/cli/cli.mjs
+├─ src/
+│  ├─ bootstrap/                启动引导：env.mjs（读 模型.txt / 环境变量）、launch.mjs
+│  ├─ cli/                      终端命令层：cli.mjs（主交互）、command-registry.mjs（命令注册与帮助）、
+│  │                            modes.mjs（普通/持续/专项模式）、settings-menu.mjs（设置向导）、
+│  │                            deep-mode.mjs（/deep 长文）、bare-mode.mjs（/bare 无痕）、goal-flow.mjs、
+│  │                            action-deck.mjs（派活台）、capabilities.mjs、skill-loader.mjs、self-adaptation.mjs
+│  ├─ core/                     Agent 核心：agent-loop.mjs（模型请求→工具提案→执行→回填）、
+│  │                            context.mjs（预算/分层/配对保护）、context-compact.mjs（压缩）、
+│  │                            context-store.mjs、compact-note.mjs、remote-chat.mjs（OpenAI 兼容客户端）、
+│  │                            app-config.mjs（四分路径/TOML/SQLite）、model-gatekeeper.mjs（门卫）、
+│  │                            session-archive.mjs、stream-protocol.mjs、chunk-scanner.mjs、
+│  │                            feedback-hub.mjs、scene-store.mjs、artifact-versions.mjs
+│  ├─ tools/                    工具层：local-tools.mjs、tool-executor.mjs（只读并行/写入串行）、
+│  │                            codex-tools.mjs、edit-diff.mjs、mcp-client.mjs、mcp-gate.mjs、cli-hub.mjs、web-fetch.mjs
+│  ├─ tui/                      终端界面：terminal.mjs（单行 Shimmer 状态条、Ctrl+O 展开）、theme.mjs、
+│  │                            message-block.mjs、command-picker.mjs、attachment-panel.mjs、
+│  │                            terminal-viewport.mjs、lane-board.mjs、beat-tracker.mjs
+│  ├─ agents/                   搭档：subagent-runtime.mjs（欧迪/乔恩运行时）、delegate-review.mjs、
+│  │                            swarm.mjs、swarm-cognition.mjs、society.mjs、tasks.mjs
+│  ├─ rooms/                    房间与消息流：room-runtime.mjs、room-mailbox.mjs、event-hub.mjs、
+│  │                            stream-session.mjs、stream-store.mjs
+│  ├─ feishu/                   飞书：feishu-bot.mjs、feishu-dialogue.mjs、feishu-mode.mjs、
+│  │                            feishu_bot.py（长连接另一条入口）、feishu_bot.example.json
+│  ├─ llm/                      模型接入：model-provider.mjs、model-switch.mjs、model-cost.mjs、model-tags.mjs
+│  ├─ memory/                   记忆：hy-memory.mjs（混元本地记忆桥接）、memory-tools.mjs、
+│  │                            behavior-learning.mjs、brain-view.mjs
+│  ├─ security/                 安全：access-control.mjs（外部访问控制）、tool-approval.mjs、unveil.mjs
+│  └─ workflow/                 workflow-engine.mjs（多实例日志、DAG/循环/消息/审批原语）
+├─ tests/                       全部测试（node --test tests/*.test.mjs）
+├─ scripts/                     local-ollama-launcher.py（本地 GGUF 启动器）、visual-pressure.mjs、
+│                              workflow-evolution-stress.mjs、full-audit-e2e.mjs
+├─ rules/                       规则目录（仓库只带 AGENTS.md 示例，原稿自备，见下文）
+├─ skills/                      可插拔技能示例
+├─ vue/                         协议驱动的 Vue 渲染包（VueDesigner.vue + 装配规范）
+├─ yipai/                       「一拍」小说/漫画工作台（Python）：server.py、studio_mcp.py、
+│                              index.html、program-canvas.html、styles.css、vue.mjs、cognition/、profiles/、xiang/
+├─ docs/images/                 README 用的实拍图
+├─ wk.cmd                       Windows 启动脚本（远程模型，转到 src/bootstrap/launch.mjs）
+├─ wk-local.cmd                 Windows 启动脚本（本地 GGUF 模型）
+├─ 启动一拍.cmd                  启动「一拍」本地网页（python yipai/server.py）
+├─ mcp.json                     MCP 客户端配置模板（把 <项目根目录绝对路径> 换成你的路径）
+├─ 模型.txt.example              模型配置文件模板（复制成 模型.txt）
+├─ PERSON.md / DIALOG.md / 解蔽.md   通用人格与口吻模板（仓库只放示例）
+└─ package.json                 npm install / node --test
 ```
 
 ## 环境要求
@@ -443,14 +467,14 @@ Copy-Item 模型.txt.example 模型.txt
 notepad 模型.txt
 ```
 
-程序读取逻辑在 `src/wk-env.mjs`：它会校验行数、去掉地址末尾的斜杠、把三行分别写进 `WK_BASE_URL` / `WK_API_KEY` / `WK_MODEL`，之后整个进程都用这三个环境变量。所以你也可以绕过文件、直接设环境变量启动：
+程序读取逻辑在 `src/bootstrap/env.mjs`：它会校验行数、去掉地址末尾的斜杠、把三行分别写进 `WK_BASE_URL` / `WK_API_KEY` / `WK_MODEL`，之后整个进程都用这三个环境变量。所以你也可以绕过文件、直接设环境变量启动：
 
 ```powershell
 $env:WK_BASE_URL='https://api.openai.com/v1'
 $env:WK_API_KEY='sk-...'
 $env:WK_MODEL='gpt-4o-mini'
 $env:WK_WINDOW_TOKENS='128000'
-node --disable-warning=ExperimentalWarning src/launch.mjs
+node --disable-warning=ExperimentalWarning src/bootstrap/launch.mjs
 ```
 
 常用的可选环境变量：`WK_MAX_TOKENS`（单次回复上限）、`WK_MAX_ROUNDS`（单轮最多几轮工具循环）、`WK_HOME`（个人数据目录，默认 `~/.weekend`）、`WK_RULES_DIR`（规则目录，默认 `rules/`）、`WK_PORT`、`WK_SKIP_MCP=1`（跳过 MCP 加载）、`WK_STREAM_IDLE_TIMEOUT_MS`。
@@ -533,9 +557,9 @@ curl.exe -L "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/
 .\wk.cmd
 ```
 
-等价的 `npm start`。启动时会打印实际使用的模型和服务域名，先确认这一步对得上再继续。
+等价于直接 `node main.mjs`。启动时会打印实际使用的模型和服务域名，先确认这一步对得上再继续。
 
-**本地模型（不联网）**：把 GGUF 路径塞给 `WK_GGUF`，然后跑 `.\wk-local.cmd`。`local.py` 会临时起一个只监听 127.0.0.1 随机端口的 `ollama serve`，用 `ollama create` 把 GGUF 导入成带哈希标签的临时模型，进程退出时一并关掉，不改你的全局 Ollama 配置。
+**本地模型（不联网）**：把 GGUF 路径塞给 `WK_GGUF`，然后跑 `.\wk-local.cmd`。`scripts/local-ollama-launcher.py` 会临时起一个只监听 127.0.0.1 随机端口的 `ollama serve`，用 `ollama create` 把 GGUF 导入成带哈希标签的临时模型，进程退出时一并关掉，不改你的全局 Ollama 配置。
 
 ```powershell
 $env:WK_GGUF='D:\models\qwen2.5-7b-instruct-q4_k_m.gguf'
@@ -551,7 +575,7 @@ $env:WK_GGUF='D:\models\qwen2.5-7b-instruct-q4_k_m.gguf'
 
 ## 数据放在哪
 
-程序目录只读，个人世界独立持久，这是 `config.mjs` 里写死的一条约束（四个路径不允许互相重合）：
+程序目录只读，个人世界独立持久，这是 `src/core/app-config.mjs` 里写死的一条约束（四个路径不允许互相重合）：
 
 | 位置 | 内容 |
 |---|---|
@@ -588,7 +612,7 @@ $env:YIPAI_KEY='sk-...'
 .\启动一拍.cmd
 ```
 
-浏览器打开 `http://127.0.0.1:8787/`。流程是：放图或梗概 → 构思 → 确认主线 → 按骨架写成小说 → 确认差异。双击 `一拍.html` 和走这个本地网址**不是同一套浏览器存储**，书库功能只在本地网址下可用。
+浏览器打开 `http://127.0.0.1:8787/`。流程是：放图或梗概 → 构思 → 确认主线 → 按骨架写成小说 → 确认差异。直接双击 `yipai/index.html` 和走这个本地网址**不是同一套浏览器存储**，书库功能只在本地网址下可用。
 
 书库目录一本书一个文件夹，作者入口是两个可直接改的文件：`大纲/全书.md` 和 `记忆/作者钉住.md`（分别只读开头 650 和 600 字符，重要的往上写）。自动生成的文件按五位章号命名，会被程序重写，不要当双向编辑器用；要恢复内容读章节 JSON。
 
@@ -631,13 +655,13 @@ python yipai\test_story.py
 从模板复制一份真实配置，填自己的应用凭据：
 
 ```powershell
-Copy-Item feishu_bot.example.json data\feishu_bot.json
+Copy-Item src\feishu\feishu_bot.example.json data\feishu_bot.json
 notepad data\feishu_bot.json
 ```
 
 `app_id` / `app_secret` 来自飞书开放平台的「企业自建应用」，要开长连接和消息权限。`data/` 整个目录被 `.gitignore` 排除，里面还会生成 `feishu_targets.json`（会话绑定）和 `feishu_long_talk.json`（飞书模式开关落盘）。也可以指定到别处：`WK_FEISHU_CONFIG=d:\cfg\feishu_bot.json`。
 
-Node 侧飞书机器人（`src/feishu-bot.mjs` + `src/feishu-dialogue.mjs`）随主程序 `npm start` 自动拉起长连接（配置里 `enabled: true` 时）。手机上发普通消息，加菲猫直接回原文纯文字（长文按段精确切分直发，不打包 md、不带附件、不加报告前缀、不推复盘盯梢），默认启用「长文 + `/talk` 纯聊」组合：主模型写长文、代码级 0 工具调用。想切回旧的底座工具模式用 `/feishu mode off`（再敲 `/feishu mode on` 或 `/feishu mode` 切回）；终端里 `/feishu status` 看连接与当前模式、`/feishu test` 发测试消息、`/feishu targets` 看记住的群和用户。
+Node 侧飞书机器人（`src/feishu/feishu-bot.mjs` + `src/feishu/feishu-dialogue.mjs`）随主程序 `wk.cmd` / `node main.mjs` 自动拉起长连接（配置里 `enabled: true` 时）。手机上发普通消息，加菲猫直接回原文纯文字（长文按段精确切分直发，不打包 md、不带附件、不加报告前缀、不推复盘盯梢），默认启用「长文 + `/talk` 纯聊」组合：主模型写长文、代码级 0 工具调用。想切回旧的底座工具模式用 `/feishu mode off`（再敲 `/feishu mode on` 或 `/feishu mode` 切回）；终端里 `/feishu status` 看连接与当前模式、`/feishu test` 发测试消息、`/feishu targets` 看记住的群和用户。
 
 ## 提示词与规则：仓库只带最小示例
 
@@ -645,8 +669,8 @@ Node 侧飞书机器人（`src/feishu-bot.mjs` + `src/feishu-dialogue.mjs`）随
 
 装配方式三条：
 
-1. **规则目录**：`main.mjs` 用 `WK_RULES_DIR`（默认 `./rules/`）定位，`modes.mjs` 启动时读 `AGENTS.md` 里那张「触发词 → 模式 → 原稿」表；表解析失败会回落到内置触发表，所以目录为空也能启动，只是专项模式读不到原稿。
-2. **原稿按需加载**：专项流程写成普通 `.txt` / `.md` 放在同目录（或子目录，表里写相对路径），只在命中触发词时读，不整包塞进系统提示。想加自己的模式，在 `modes.mjs` 的 `FALLBACK` 表或 `AGENTS.md` 里加一行触发词即可。
+1. **规则目录**：`src/cli/cli.mjs` 用 `WK_RULES_DIR`（默认 `./rules/`）定位，`src/cli/modes.mjs` 启动时读 `AGENTS.md` 里那张「触发词 → 模式 → 原稿」表；表解析失败会回落到内置触发表，所以目录为空也能启动，只是专项模式读不到原稿。
+2. **原稿按需加载**：专项流程写成普通 `.txt` / `.md` 放在同目录（或子目录，表里写相对路径），只在命中触发词时读，不整包塞进系统提示。想加自己的模式，在 `src/cli/modes.mjs` 的 `FALLBACK` 表或 `AGENTS.md` 里加一行触发词即可。
 3. **格式照抄示例**：`rules/AGENTS.md` 里那两行表格就是全部要求，改字就能用。
 
 `.gitignore` 已经把 `rules/*.txt`、`rules/*.md` 和 `rules/专项原稿/` 排除，只放行 `AGENTS.md`——你后来自己写的原稿不会被误提交。
@@ -654,18 +678,18 @@ Node 侧飞书机器人（`src/feishu-bot.mjs` + `src/feishu-dialogue.mjs`）随
 ## 测试
 
 ```powershell
-node --test
+node --test tests/*.test.mjs
 ```
 
-`*.test.mjs` 覆盖上下文窗口、轮次上限、审批线、分支、压缩、终端渲染、飞书桥接与推送清洗、命令卡片排版、派活台、swarm 车道、记忆启动、压力与折磨测试等。测试默认用 mock 模型，不花额度，需要 `WK_TEST_PROJECT` 之类环境变量的用例会自己建临时目录。部分用例依赖 Windows 终端行为；`settings-menu.test.mjs`、`deck.test.mjs` 的 HTTP 用例要先 `npm install`（`markdansi`、`vue` 这两个包在页面里真会用到）。
+`tests/*.test.mjs` 覆盖上下文窗口、轮次上限、审批线、分支、压缩、终端渲染、飞书桥接与推送清洗、命令卡片排版、派活台、swarm 车道、记忆启动、压力与折磨测试等。测试默认用 mock 模型，不花额度，需要 `WK_TEST_PROJECT` 之类环境变量的用例会自己建临时目录。部分用例依赖 Windows 终端行为；`tests/settings-menu.test.mjs`、`tests/deck.test.mjs` 的 HTTP 用例要先 `npm install`（`markdansi`、`vue` 这两个包在页面里真会用到）。
 
 ## 仓库里没有的东西
 
-这些在开发者的机器上存在，但被有意排除，不属于开源部分：`模型.txt`（密钥）、`data/`（会话库、记忆库、飞书绑定、反思记录）、`一拍书稿/`（真实书稿与创作账本）、`一拍工程/`（画布工程与自动备份）、`建模/`（建模素材与打包产物）、`动画/`（分镜与提示词草稿）、`yipai/text_model.json`（个人模型配置）、`yipai/直接口喷构思.txt` 与 `yipai/故事梗概表.json`（私人构思）、`yipai/cognition/交付证据/`（运行证据与音频）、`yipai/验收运行报告*`（含本机路径的运行记录）、`rules/` 下的个人原稿（仓库只带 `AGENTS.md` 示例，`PERSON.md`、`DIALOG.md`、`解蔽.md` 也是通用模板，不是开发者私人版本）、`skills/getnote-*`（个人笔记技能）、两套记忆压测的 `.json` / `.md` 报告（含本机实测细节）、`node_modules/`、`__pycache__/`。你的数据只会在你配置之后、你自己的机器上生成。
+这些在开发者的机器上存在，但被有意排除，不属于开源部分：`模型.txt`（密钥）、`data/`（会话库、记忆库、飞书绑定、反思记录）、`一拍书稿/`（真实书稿与创作账本）、`一拍工程/`（画布工程与自动备份）、`建模/`（建模素材与打包产物）、`动画/`（分镜与提示词草稿）、`yipai/text_model.json`（个人模型配置）、`vendor/`（本机打包的第三方 MCP 包）、`yipai/直接口喷构思.txt` 与 `yipai/故事梗概表.json`（私人构思）、`yipai/cognition/交付证据/`（运行证据与音频）、`yipai/验收运行报告*`（含本机路径的运行记录）、`rules/` 下的个人原稿（仓库只带 `AGENTS.md` 示例，`PERSON.md`、`DIALOG.md`、`解蔽.md` 也是通用模板，不是开发者私人版本）、`skills/getnote-*`（个人笔记技能）、两套记忆压测的 `.json` / `.md` 报告（含本机实测细节）、`node_modules/`、`__pycache__/`。你的数据只会在你配置之后、你自己的机器上生成。
 
 ## 已知限制
 
-代码按个人长期自用的习惯演进，工程化程度不一致：部分模块的注释密度、错误处理和测试覆盖差别很大；`main.mjs`、`terminal.mjs`、`weekend-torture.test.mjs` 都是几百上千行的单体文件；路径和终端渲染假定 Windows；一拍的语义红线依赖模型识别而不是确定性规则。当作可读的实现参考和能跑起来的工作台来用，别当成生产级框架。
+代码按个人长期自用的习惯演进，工程化程度不一致：部分模块的注释密度、错误处理和测试覆盖差别很大；`src/cli/cli.mjs`、`src/tui/terminal.mjs`、`tests/weekend-torture.test.mjs` 仍是几百上千行的单体文件（只是换了抽屉住）；路径和终端渲染假定 Windows；一拍的语义红线依赖模型识别而不是确定性规则。当作可读的实现参考和能跑起来的工作台来用，别当成生产级框架。
 
 ## 许可
 
