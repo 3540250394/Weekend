@@ -6,7 +6,7 @@
 
 > 一只懒到骨子里的指挥官，一只停不下爪子的执行犬，一个专门唱反调的审查员。喵。
 
-房子也重新收拾过了：以前一屋子东西全摊在客厅地上，现在按职责收进 `src/` 底下十二个抽屉，测试请进 `tests/`，脚本进 `scripts/`，`main.mjs` 只剩两行带路的。加菲猫还是那只加菲猫，只是它想找个文件的时候不用再翻箱倒柜了。
+房子也重新收拾过了：以前一屋子东西全摊在客厅地上，现在按职责收进 `src/` 底下十二个抽屉，测试请进 `tests/`，脚本进 `scripts/`，`main.mjs` 只剩两行带路的。加菲猫还是那只加菲猫，只是它想找个文件的时候不用再翻箱倒柜了。地盘也划好了五块：阁楼是写小说的编辑部，客厅接客说话，躺椅管终端脸面，厨房干活查账，黄色沙发区就是加菲猫本猫调兵遣将的大本营——谁管哪摊、谁给谁递东西，看下面那张架构图，一笔一笔明明白白。
 
 **为什么看了会想装一个：**
 
@@ -17,6 +17,20 @@
 - **不写代码的时候，它是间小说编辑部。** 仓库里自带「一拍」创作工作台，能从一句梗概磨到大纲、人物、分镜和成稿。顺手还能用浏览器里的节点画布折腾想法。
 
 纯本地，MIT 开源。往下就是它的实拍画面；想装一个回去，按后面「环境要求 → 配置一：接模型 → 启动一：终端 Agent」走，几分钟就能跑起来。
+
+## 架构：五块地盘，各管一摊喵
+
+<img src="docs/images/architecture.png" width="900" alt="Weekend 架构图：一拍工作室 / 命令行与会话 / 终端 / 执行与审查 / 代理协调">
+
+别看加菲猫整天躺着，这一屋子五块地盘分得门儿清，谁越界谁挨爪子：
+
+- **一拍工作室（紫色阁楼）**：写小说画分镜的编辑部。上面图状态 `graph_state.py`、工作室服务端 `server.py`、工作室 MCP `studio_mcp.py` 三个门房，下面编程画布 `program_canvas.py`、大纲流程 `outline_flow.py`、代码编辑器 `editor.py`、认知内核 `kernel.py`、书库存储 `library_store.py` 各守一摊；编辑代码归编辑器、运行大纲归大纲流程、跑认知归认知内核、存书库归书库存储，各走各的门，不打架。
+- **用户 → 命令行与会话（蓝色客厅）**：你张嘴提要求的地方。命令行接口 `cli.mjs` 坐镇中央，把命令派给命令注册表 `command-registry.mjs`，加载会话找会话存储 `context-store.mjs`，装配上下文找上下文管理器 `context.mjs`，读配置问应用配置 `app-config.mjs`；顺手把界面丢给终端去画。
+- **终端（粉色躺椅）**：`terminal.mjs` 负责把日子过体面，`theme.mjs` 给它披主题，单行 Shimmer 状态条一躺，想看明细才按 Ctrl+O 掀被子。
+- **执行与审查（绿色厨房）**：干脏活和查账都在这儿。记忆存储 `hy-memory.mjs` 偷偷记账，工作流引擎 `workflow-engine.mjs` 排班，模型定价 `model-cost.mjs` 算钱，访问控制 `access-control.mjs` 看门，模型提供方 `model-provider.mjs` 跑腿，行为学习 `behavior-learning.mjs` 蹲在门口记你的习惯；这边还要回头查访问、取定价、提记忆，账本和门锁都扣得上。
+- **代理协调（黄色沙发区）**：加菲猫本猫坐镇的大本营。代理循环 `agent-loop.mjs` 是那个真干活的脑子，代理策略 `agents/` 定路线，房间运行时 `room-runtime.mjs` 管房间，房间邮箱 `room-mailbox.mjs` 收发消息，子代理运行时 `subagent-runtime.mjs` 使唤欧迪；预算上下文、执行工作流、派活、查模型，全从这摊调度出去，查完的模型结果再喂回循环里。
+
+一句话总结：客厅接客、躺椅撑场面、厨房干活算账、沙发区调度欧迪、阁楼搞创作，加菲猫只管躺着喊“喵，那边那个谁，去把活干了”。
 
 ## 长什么样
 
@@ -423,7 +437,7 @@ Weekend 的主体是一个终端里的 Agent 循环：它把对话、工具调�
 ├─ vue/                         协议驱动的 Vue 渲染包（VueDesigner.vue + 装配规范）
 ├─ yipai/                       「一拍」小说/漫画工作台（Python）：server.py、studio_mcp.py、
 │                              index.html、program-canvas.html、styles.css、vue.mjs、cognition/、profiles/、xiang/
-├─ docs/images/                 README 用的实拍图
+├─ docs/images/                 README 用的实拍图与架构图（architecture.png）
 ├─ wk.cmd                       Windows 启动脚本（远程模型，转到 src/bootstrap/launch.mjs）
 ├─ wk-local.cmd                 Windows 启动脚本（本地 GGUF 模型）
 ├─ 启动一拍.cmd                  启动「一拍」本地网页（python yipai/server.py）
