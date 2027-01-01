@@ -169,6 +169,15 @@ export function pickerLabel(cmd,{dev=false}={}){
  if(cmd==='p')return '私下找加菲猫'
  return byCmd.get('/'+cmd)?.label??cmd
 }
+// 判断一条输入是不是「#群名」切群快捷方式：只有独占一行、# 后面紧跟群名（无空格、无后续正文）才算。
+// 「# 道德经·四十二章」这种 Markdown 标题、多行正文（哪怕第一行是 #标题）都不是命令，必须放行给模型。
+export function roomShortcutName(s){
+ const t=String(s??'').trim()
+ if(!t.startsWith('#'))return null
+ if(/[\r\n]/.test(t))return null
+ const m=/^#([^\s#]+)$/.exec(t)
+ return m?m[1]:null
+}
 export function routeCtx(){
  // main 中可扩展的上下文：解析 /别名 与 兼容别名
 }

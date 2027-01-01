@@ -24,7 +24,7 @@ import {ollama,listModels} from '../llm/model-provider.mjs'
 import {resolveModel,modelListText,writeModelName,filterChatModels,windowForModel} from '../llm/model-switch.mjs'
 import {loadModelConfig,saveModelConfig,setTag,tagOf,setExec,execModel,setMain,mainModel,setGroup,resolveByTag,guideMode} from '../llm/model-tags.mjs'
 import {priceOf,costOf,usageLine,formatCost,setPrices,dynamicPrices,fetchPricing,setGroups,groups,setActiveGroup,activeGroup,groupRatio,rawPriceOfModel,setModelGroups,groupApplies,modelGroups} from '../llm/model-cost.mjs'
-import {helpText,completerFor,lookup,canonical,AI_BLOCKED} from './command-registry.mjs'
+import {helpText,completerFor,lookup,canonical,AI_BLOCKED,roomShortcutName} from './command-registry.mjs'
 import {identityFor,BARE_SOFT_CAP,promptFor as barePrompt,leaveBare} from './bare-mode.mjs'
 import {filterDeepTools,DEEP_MAX_ROUNDS,DEEP_MIN_CHARS,DEEP_SYSTEM,DEEP_EXPANSION_NUDGE,DEEP_ALIASES,renderDeep,parseModeArg} from './deep-mode.mjs'
 import {parseCompressRule} from '../core/context.mjs'
@@ -2071,7 +2071,14 @@ s=s.trim();if(!s)return term.prompt()
   return show(msg)
  }
  if(cmd==='/join'||cmd.startsWith('#')){
-  const r=cmd==='/join'?arg:cmd.slice(1);return Object.hasOwn(ROSTER,r)?switchTo(r):show('没有这个群')
+  if(cmd==='/join'){const r=arg;return Object.hasOwn(ROSTER,r)?switchTo(r):show('没有这个群')}
+  // 只有独占一行的「#群名」才算切群快捷方式；「# 标题」和多行 Markdown 正文一律当普通消息交给模型
+  const r=roomShortcutName(s)
+  if(r!==null){
+   if(Object.hasOwn(ROSTER,r))return switchTo(r)
+   // 像群名的短词（字母数字中文下划线）才提示没有这个群；带标点/长句的按普通 Markdown 正文放行
+   if(/^[\p{L}\p{N}_-]{1,16}$/u.test(r))return show('没有这个群')
+  }
  }
  if(cmd==='/p'&&arg||cmd==='/aside' || (job||person.jobs.has(room))&&/^(顺便问|插问|另外问)/.test(s)){
   const q=cmd.startsWith('/')?arg:s;switchTo('私聊');return launch('私聊',q,{names:['加菲猫'],mode:'点名'})

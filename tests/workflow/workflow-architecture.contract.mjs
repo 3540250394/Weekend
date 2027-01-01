@@ -56,6 +56,33 @@ const cases = [
  }})),
 ]
 
+// 证据：把适配器真观测到的运行时值摘出来交给闸门，别只回一个 PASS。
+// 没有这一层，判 PASS 和「什么都没验」在报告里长得一模一样。
+const clip=(v,n=220)=>{let s;try{s=JSON.stringify(v)}catch{s=String(v)};if(s===undefined)s=String(v);return s.length>n?s.slice(0,n)+'…':s}
+// 每条只交它自己判过的字段：把无关字段也倒出来，等于把报告写成垃圾桶。
+const EVIDENCE_BY_CASE={
+ G01:['committed','denied','finalState'],
+ G02:['peakConcurrent','joinCalls','joinInputs','completionOrder'],
+ G03:['unselectedStarts','nestedIterations','reason','finalState'],
+ G04:['joinCalls','failedNode','finalState'],
+ P01:['writerPid','recoveryPid','attempts','committed','deliveredNotificationKeys','finalState'],
+ P02:['writerPid','recoveryPid','committedMessageIds','finalState'],
+ P03:['writerPid','recoveryPid','effects','finalState'],
+ H01:['writerPid','recoveryPid','slotsWhileWaiting','independentCompletedBeforeAnswer','effectsBeforeApproval','staleAnswersAccepted','effects','finalState'],
+ H02:['effects','reason','finalState'],
+ O01:['reason','counters','finalState','durationMs','tokens'],
+ O02:['reason','counters','finalState','durationMs','tokens'],
+ O03:['reason','counters','finalState','durationMs','tokens'],
+}
+const evidenceOf=(id,r)=>{
+ if(!r||typeof r!=='object')return [`observed=${clip(r)}`]
+ const keys=EVIDENCE_BY_CASE[id]||Object.keys(r)
+ const out=[]
+ for(const k of keys)if(r[k]!==undefined)out.push(`${k}=${clip(r[k])}`)
+ if(!out.length)out.push(`observed=${clip(r)}`)
+ return out
+}
+
 const adapterFile=process.argv[2]
 const adapter=adapterFile?await import(pathToFileURL(resolve(adapterFile)).href):null
 if(adapter&&!adapter.exercise)throw Error('Adapter must export exercise(spec, {home, signal})')
@@ -63,14 +90,14 @@ const rows=[]
 for(const c of cases){
  if(!adapter){rows.push({id:c.id,status:'BLOCKED',title:c.title,reason:'No behavioral adapter. Legacy spawn/Promise APIs alone cannot establish this contract.'});continue}
  const home=await mkdtemp(join(tmpdir(),'weekend-architecture-'))
- const abort=new AbortController();let timer
+ const abort=new AbortController();let timer;let observed=null
  try{
-  const observed=await Promise.race([
+  observed=await Promise.race([
    Promise.resolve().then(()=>adapter.exercise(structuredClone(c.spec),{home,signal:abort.signal})),
    new Promise((_,reject)=>{timer=setTimeout(()=>{abort.abort();reject(Error('case deadline exceeded; adapter must stop its subprocesses'))},15000)}),
   ])
-  c.verify(observed);rows.push({id:c.id,status:'PASS',title:c.title})
- }catch(e){rows.push({id:c.id,status:'FAIL',title:c.title,reason:e.message})}
+  c.verify(observed);rows.push({id:c.id,status:'PASS',title:c.title,evidence:evidenceOf(c.id,observed)})
+ }catch(e){rows.push({id:c.id,status:'FAIL',title:c.title,reason:e.message,evidence:observed?evidenceOf(c.id,observed):[]})}
  finally{clearTimeout(timer);abort.abort();await rm(home,{recursive:true,force:true,maxRetries:3}).catch(e=>rows.push({id:c.id,status:'FAIL',reason:`cleanup: ${e.code}`}))}
 }
 const ok=rows.every(r=>r.status==='PASS')
