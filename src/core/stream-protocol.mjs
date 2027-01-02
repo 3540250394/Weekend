@@ -1,10 +1,10 @@
 // 统一流式事件层：把不同供应商的 SSE / NDJSON 归一成同一组事件，上层只认事件不认协议。
 // 事件序列：start → block_start → delta* → block_stop → ... → message_delta → message_stop
 // 内容块类型：text（正文）/ thinking（思考，不推送给用户）/ tool_use（工具参数增量拼接）。
-// 停滞 30s 被动记录，空闲 180s 主动中断（持久思考/长文需要更宽的静默窗口）；阈值可用 WK_STREAM_STALL_MS / WK_STREAM_IDLE_TIMEOUT_MS 覆盖。
+// 停滞 30s 被动记录，空闲 45s 主动中断切非流式：上游发 headers 后一包都不回就是卡死，别让用户干等 3 分钟；阈值可用 WK_STREAM_STALL_MS / WK_STREAM_IDLE_TIMEOUT_MS 覆盖。
 import {setTimeout as delay} from 'node:timers/promises'
 export const STALL_THRESHOLD_MS=+(process.env.WK_STREAM_STALL_MS||30000)||30000
-export const STREAM_IDLE_TIMEOUT_MS=+(process.env.WK_STREAM_IDLE_TIMEOUT_MS||180000)||180000
+export const STREAM_IDLE_TIMEOUT_MS=+(process.env.WK_STREAM_IDLE_TIMEOUT_MS||45000)||45000
 // 单次回答正文字符上限：长文要一口气写几万字，不设 64K 的小闸
 export const MAX_ANSWER_CHARS=+(process.env.WK_MAX_ANSWER_CHARS||600000)||600000
 

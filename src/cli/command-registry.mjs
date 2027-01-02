@@ -40,7 +40,7 @@ export const ACTIONS=[
  {id:'rooms',cmds:['rooms'],args:'',label:'群与频道',group:'日常',help:'/rooms 列出当前项目持久化的群/频道'},
  {id:'contacts',cmds:['contacts'],args:'',label:'联系人',group:'日常',help:'/contacts 列出 Person/Agent 联系人（持久化）'},
  {id:'files',cmds:['files'],args:'',label:'待发附件',group:'文件',help:'/files 查看已暂存附件'},
- {id:'memory',cmds:['memory'],args:'[status|add 原话|remember 原话|search 词|list|get id|edit id 新内容|forget id|profile|auto on|off|start|stop]',label:'长期记忆',group:'设置',help:'/memory [status|add 原话|remember 原话|search 词|list|get id|edit id 新内容|forget id|profile|auto on|off|start|stop] 长期记忆（腾讯 Hy-Memory SDK + 本地模型）：聊天自动抽取偏好事实、按本轮话题语义召回；补记用 /memory add 原话（模型补记也可用 action /memory add 原话），删除用 /memory forget id'},
+ {id:'memory',cmds:['memory'],args:'[status|add 原话|remember 原话|search 词|list|get id|edit id 新内容|forget id|profile|auto on|off|start|stop]',label:'长期记忆',group:'设置',help:'/memory [status|add 原话|remember 原话|search 词|list|get id|edit id 新内容|forget id|profile|auto on|off|start|stop] 长期记忆（腾讯 Hy-Memory SDK + 本地模型）：聊天自动抽取偏好事实、按本轮话题语义召回；补记用 /memory add 原话（后台队列立即返回，30B 抽取不阻塞对话；模型补记也可用 action /memory add 原话），删除用 /memory forget id'},
  {id:'abilities',cmds:['abilities'],args:'[discover|install|enable|authorize|revoke|upgrade|rollback]',label:'能力与授权',group:'设置',help:'/abilities [discover|install|enable|authorize|revoke|uninstall|upgrade|rollback|get] 统一能力清单与授权'},
  {id:'settings',cmds:['settings','context'],args:'[set|audit|clear]',label:'设置',group:'设置',help:'/settings 打开上下文交互菜单（开关、触发/目标水位、压缩要求点选改）· 也可 /settings set triggerPct 80 · /settings audit · /settings clear'},
  {id:'access',cmds:['access'],args:'[status|full|chat|readonly|off|scope all|custom|project|allow <id>|deny <id>|remove <id>|block <cmd>|unblock <cmd>|root <目录>|unroot <目录>|list|reset]',label:'访问权限',group:'设置',help:'/access 打开交互菜单（数字键或↑↓选等级、可访问范围、增删白/黑名单、禁用命令、指定目录、恢复默认；默认完全控制+全范围）· 也可 /access scope all|custom|project、/access root <目录> 直接改；权限设置仅本地终端可改'},
@@ -66,6 +66,7 @@ export const ACTIONS=[
  {id:'talk',cmds:['talk','纯聊'],args:'<想说的话>',label:'主模型纯聊天（不带工具）',group:'设置',help:'/talk <内容> 用当前 /model 选的主对话模型纯聊一句：不挂任何工具、不进工具循环，适合只想让主模型动嘴回答的场景；正常发消息默认全走底座循环'},
  {id:'bare',cmds:['bare','clean','无痕'],args:'[on|off]',label:'无痕会话',group:'设置',help:'/bare 进无痕：人格档案、主提示词、工具照旧，只把「攒下的记忆」和「之前那一大坨上下文」留在门外——从这一句起算新的一张纸，记忆库不注入也不写入，每轮上限 24k，省钱但不换人设；再敲一次退出'},
  {id:'deep',cmds:['deep','长文','深聊','长文深聊'],args:'[on|off]',label:'长文深度交流',group:'设置',help:'/deep 进长文深聊：这一局只写不干活——工具只剩 read/search/list/web_fetch/read_result/view_image 六个只读的，一轮最多翻 4 次，省下的预算和上下文全给正文；正文不设字数闸，第一轮就要求写够，输出触顶自动从断句处续上，不用你喊继续；再敲一次退出。和 /bare 互不干扰（一个管带不带旧账，一个管这局写文章还是干活）'},
+ {id:'mutex',cmds:['mutex','抬杠','较真','对质','互斥'],args:'[on|off]',label:'抬杠推理（互斥归因）',group:'设置',help:'/抬杠 打开互斥推理：多个解释打架时，按 lingjing 技能把亲眼所见和猜测分开，调用灵境 MCP（diag/run/xverify）挨个验证、该问就问，不拿编圆的故事结案；普通聊天写代码不折腾，再敲一次或 /抬杠 off 关闭'},
  {id:'promote',cmds:['promote','转正','收下','adopt'],args:'',label:'转正为正常会话',group:'设置',help:'/promote 在无痕里用：把刚聊的这一段原样转成正常会话——记忆注入、自动记记忆、每轮 64k 上限一起回来，说过的话不用再说一遍，敲完提示符就回到 私聊 > 。不在无痕里敲会告诉你不用转正（/keep 是群管理的老名字，别混）'},
  {id:'connect',cmds:['connect'],args:'能力ID',label:'连接能力',group:'能力',help:'/connect 能力ID 连接已启用能力'},
  {id:'disconnect',cmds:['disconnect'],args:'能力ID',label:'断开能力',group:'能力',help:'/disconnect 能力ID 断开连接'},
@@ -92,13 +93,13 @@ export const KEYBINDINGS=[
 const byCmd=new Map()
 for(const a of ACTIONS){for(const c of a.cmds)byCmd.set('/'+c,a)}
 // 用户在界面（/ 菜单、Tab 补全、/help）直接可见的动作：基础交互、Goal/Plan/Todo 与压缩；其余内部功能仍可由模型用 action 调。
-export const BASIC=['new','resume','branch','ask','access','goal','plan','swarm','chahua','panel','feishu','steps','add-dir','compact','cost','guide','talk','settings','memory','model','bare','deep','promote','quit']
+export const BASIC=['new','resume','branch','ask','access','goal','plan','swarm','chahua','panel','feishu','steps','add-dir','compact','cost','guide','talk','settings','memory','model','bare','deep','mutex','promote','quit']
 export const PRIMARY=BASIC.map(id=>'/'+(ACTIONS.find(a=>a.id===id)?.cmds[0]||id))
 const BASIC_ACTIONS=BASIC.map(id=>ACTIONS.find(a=>a.id===id)).filter(Boolean)
 // 这些动作不能由模型自行触发：退出/新会话/切频道/启动自主任务/绕过权限审批/交互面板
 // P0-4 防模型自我提权：cli（装/跑外部软件）、config（可改 permissions.mode 权限档）、abilities/call/connect（自授权并调外部能力）
 // 一律不进模型 action 目录也不允许 action 调用；模型走专用工具（cli_hub 等）由 command 审批统一把关。
-export const AI_BLOCKED=new Set(['quit','new','resume','branch','p','group','join','ask','access','stop','allow','deny','cards','work','member','help','chahua','panel','feishu','steps','add-dir','model','bare','promote','cli','config','abilities','call','connect','brain'])
+export const AI_BLOCKED=new Set(['quit','new','resume','branch','p','group','join','ask','access','stop','allow','deny','cards','work','member','help','chahua','panel','feishu','steps','add-dir','model','bare','mutex','promote','cli','config','abilities','call','connect','brain'])
 export function isDevAllowed(env=process.env){return false}
 export function actionsFor({dev=false,model=true}={}){return ACTIONS.filter(a=>(!a.dev||dev)&&(!a.model||model))}
 export function basicActions({dev=false,model=true}={}){return BASIC_ACTIONS.filter(a=>(!a.model||model))}

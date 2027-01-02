@@ -27,6 +27,8 @@ import {priceOf,costOf,usageLine,formatCost,setPrices,dynamicPrices,fetchPricing
 import {helpText,completerFor,lookup,canonical,AI_BLOCKED,roomShortcutName} from './command-registry.mjs'
 import {identityFor,BARE_SOFT_CAP,promptFor as barePrompt,leaveBare} from './bare-mode.mjs'
 import {filterDeepTools,DEEP_MAX_ROUNDS,DEEP_MIN_CHARS,DEEP_SYSTEM,DEEP_EXPANSION_NUDGE,DEEP_ALIASES,renderDeep,parseModeArg} from './deep-mode.mjs'
+import {MUTEX_ALIASES,renderMutex,MUTEX_SYSTEM,mutexPromptPrefix,mutexBadge} from './mutex-mode.mjs'
+import {createMutexReview} from '../core/mutex-gate.mjs'
 import {parseCompressRule} from '../core/context.mjs'
 import {parseCompactInstruction,compactMessages,conversationTokens} from '../core/context-compact.mjs'
 import {compactNote,compactBadge,overflowNote,firstTimeHint,logLine} from '../core/compact-note.mjs'
@@ -113,6 +115,8 @@ const routeReview=async({prompt,attempt,error,signal})=>{
  return JSON.parse(raw?.content??raw)
 }
 const gatekeeperReview=createModelGatekeeper({generate:(...args)=>execGenerate()(...args),modelLabel:()=>execName(),timeoutMs:8000,maxTokens:180})
+// 抬杠硬闸裁决：搭同一台便宜执行底座，只判断「多解释归因却没调灵境」，超时/坏 JSON 一律放行。
+const mutexGateReview=createMutexReview({generate:(...args)=>execGenerate()(...args),modelLabel:()=>execName()})
 // 单轮花费提示：只报真的花出去的钱，缺单价就只报 token，不编金额。
 // 阈值默认 12 万 token（一按百万单价就是半美元起跳），可用 WK_COST_WARN_TOKENS 调。
 let lastUsageRound=-1
@@ -417,6 +421,8 @@ let bareMode=false
 // 长文深聊：工具压到只读几个、轮次给个小预算，剩下全用来写正文。和 /bare 互不干扰，
 // 一个管「带不带旧账」，一个管「这局是写文章还是干活」。
 let deepMode=false
+// 抬杠模式（互斥推理）：只在本机终端私聊生效，关闭时零提示词注入、零 MCP 调用。
+let mutexMode=false
 // 底座协同（混合分工，默认开，代码硬路由不靠提示词）：配了执行底座（/model base）时，
 // 中间跑工具的 act 循环交给便宜底座 gen，但开局思考（第 1 轮）、急刹车直回、最终思考与最终回复都硬切回主模型 mainGenerate。
 // 只有用户显式 /guide off 才把整轮交回主模型全程跑（费用按主模型单价）。
@@ -707,7 +713,7 @@ function forkFrom(it,ctx){
  show(`── 已从 #${cut} 分叉：新会话「${sessions.get(id).title}」接上 ${kept} 条上文，从这句起 ${dropped} 条留在原会话；原话已填进输入行，改完回车即可重问（/resume 可切回原会话）`)
 }
 // 提示符是最显眼的位置：模式一开就得看见，不然写了半天不知道自己在哪个档位。
-function promptFor(r=''){const base=barePrompt(r||room||'私聊',bareMode);return deepMode?('长文 · '+base):base}
+function promptFor(r=''){const base=barePrompt(r||room||'私聊',bareMode);const withDeep=deepMode?('长文 · '+base):base;return mutexPromptPrefix(mutexMode,withDeep)}
 function switchTo(r){for(const id of term.live.keys())term.cancelLive(id);room=r;channel(r);term.setPrompt(promptFor(r));term.resetStreams();syncQuiz();if(!term.ttty)showRecent();else show(`── ${r}`)}
 function discard(lane){
  const api=channel(job.room).members[lane.name].api
@@ -801,7 +807,7 @@ async function run(type,arg,opts={}){
    const localPol={...ctxConfig,rules:rulesFor(hub.db,r),layers:{...roomLayers(hub.db,r),...ctxConfig.layers}}
    const lens=unveil(arg,prior,r==='私聊'?path.join(homeDir,'reflection'):null)
    if(!bareMode&&hyBridge.cfg.enabled)await prefetchMemory(r,arg)
-   await readyMcp;const feishuPure=j.fromFeishu&&feishuLongTalk;const useBaseLoop=!feishuPure&&guideChat&&!!execModel(modelCfg);const guiding=!feishuPure&&!useBaseLoop&&guideMode(process.env.WK_MODEL,modelCfg)&&!!execModel(modelCfg);const bareCtx=bareMode?{...localPol,softCapTokens:BARE_SOFT_CAP}:localPol;const deepTools=deepMode?filterDeepTools(TOOL_SPECS):null;const meta=await runAgent({root,prompt:arg,returnMeta:true,memoryText:bareMode?'':recall(r),evolution:mainEvolution,generate:useBaseLoop?ollama(()=>execModel(modelCfg)):ollama(()=>process.env.WK_MODEL||''),mainGenerate:useBaseLoop?ollama(()=>process.env.WK_MODEL||''):null,compactModel:execModel(modelCfg)||'',tools:feishuPure?[]:(deepTools??(guiding?filterGuideTools(TOOL_SPECS):undefined)),noTools:feishuPure,gateReview:(feishuPure||deepMode)?null:gatekeeperReview,permissions:()=>approvalPerms(approvalMode),extraRoots:allExtraRoots,additionalDirs:()=>sessionAddDirs,scope:()=>accessCfg.scope,signal,host:hostTools,mcp,agents,routeReview:feishuPure?null:routeReview,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:feishuPure?6:(deepMode?DEEP_MAX_ROUNDS:(+(process.env.WK_MAX_ROUNDS||500)||500)),minDeepChars:(feishuPure||deepMode)?DEEP_MIN_CHARS:undefined,expansionNudge:(feishuPure||deepMode)?DEEP_EXPANSION_NUDGE:'',identity:(bareMode||feishuPure||opts.source&&opts.source!=='terminal'||r!=='私聊'?'':behavior.prompt(root)+behavior.streamPrompt(root))+identityFor({bare:bareMode,profile:r==='私聊'?person.profile():'你是加菲猫，群聊助理。',memory:'',guide:guiding?GUIDE_SYSTEM:''})+((feishuPure||deepMode)?'\n'+DEEP_SYSTEM:'')+(feishuPure?'\n'+FEISHU_LONG_TALK_IDENTITY:''),history:lens.history,updates:j.updates,context:bareCtx,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{
+   await readyMcp;const feishuPure=j.fromFeishu&&feishuLongTalk;const useBaseLoop=!feishuPure&&guideChat&&!!execModel(modelCfg);const guiding=!feishuPure&&!useBaseLoop&&guideMode(process.env.WK_MODEL,modelCfg)&&!!execModel(modelCfg);const bareCtx=bareMode?{...localPol,softCapTokens:BARE_SOFT_CAP}:localPol;const deepTools=deepMode?filterDeepTools(TOOL_SPECS):null;const meta=await runAgent({root,prompt:arg,returnMeta:true,memoryText:bareMode?'':recall(r),evolution:mainEvolution,generate:useBaseLoop?ollama(()=>execModel(modelCfg)):ollama(()=>process.env.WK_MODEL||''),mainGenerate:useBaseLoop?ollama(()=>process.env.WK_MODEL||''):null,compactModel:execModel(modelCfg)||'',tools:feishuPure?[]:(deepTools??(guiding?filterGuideTools(TOOL_SPECS):undefined)),noTools:feishuPure,gateReview:(feishuPure||deepMode)?null:gatekeeperReview,mutexReview:(mutexMode&&!feishuPure&&!deepMode)?mutexGateReview:null,permissions:()=>approvalPerms(approvalMode),extraRoots:allExtraRoots,additionalDirs:()=>sessionAddDirs,scope:()=>accessCfg.scope,signal,host:hostTools,mcp,agents,routeReview:feishuPure?null:routeReview,coordinator:process.env.WK_COORDINATOR_MODE==='1',maxRounds:feishuPure?6:(deepMode?DEEP_MAX_ROUNDS:(+(process.env.WK_MAX_ROUNDS||500)||500)),minDeepChars:(feishuPure||deepMode)?DEEP_MIN_CHARS:undefined,expansionNudge:(feishuPure||deepMode)?DEEP_EXPANSION_NUDGE:'',identity:(bareMode||feishuPure||opts.source&&opts.source!=='terminal'||r!=='私聊'?'':behavior.prompt(root)+behavior.streamPrompt(root))+identityFor({bare:bareMode,profile:r==='私聊'?person.profile():'你是加菲猫，群聊助理。',memory:'',guide:guiding?GUIDE_SYSTEM:''})+((feishuPure||deepMode)?'\n'+DEEP_SYSTEM:'')+((mutexMode&&!feishuPure)?'\n'+MUTEX_SYSTEM:'')+(feishuPure?'\n'+FEISHU_LONG_TALK_IDENTITY:''),history:lens.history,updates:j.updates,context:bareCtx,contextPolicy:{rules:localPol.rules,layers:localPol.layers,summaryChars:localPol.summaryChars,compactInstruction:()=>ctxConfig.compactInstruction},compactInstruction:localPol.compactInstruction,autoCompact:localPol.autoCompact,autoCompactPct:localPol.autoCompactPct,onContext:built=>{
      const plan=built?.plan
      if(bareMode)return
      if(plan?.compressed)recordCompression(hub.db,plan,{room:r}) // 只在真压瘦时写压缩库，状态格每轮照常刷新
@@ -1729,6 +1735,17 @@ s=s.trim();if(!s)return term.prompt()
   if(deepMode===was&&/^(off|no|exit|退出|关|关掉|关闭|不看了)$/i.test((arg||'').trim()))return show(renderDeep(false)+'\n（本来就不在长文模式）')
   return show(renderDeep(deepMode))
  }
+ if(MUTEX_ALIASES.includes(cmd)){
+  // 和 /deep 同一套：空参翻面、on/off 硬切，已在该档再显式开/关只补一句不反向。
+  const was=mutexMode
+  mutexMode=parseModeArg(arg,mutexMode).on
+  try{term.setPrompt(promptFor(room))}catch{}
+  try{term.setMutexNote?.(mutexBadge(mutexMode))}catch{}
+  const said=(arg||'').trim()
+  if(mutexMode===was&&/^(on|yes|开|开启|打开|要)$/i.test(said))return show(renderMutex(true)+'\n（本来就醒着，不用再开）')
+  if(mutexMode===was&&/^(off|no|exit|退出|关|关掉|关闭)$/i.test(said))return show(renderMutex(false)+'\n（本来就没开）')
+  return show(renderMutex(mutexMode))
+ }
  if(cmd==='/bare'||cmd==='/clean'||cmd==='/无痕'){
   bareMode=parseModeArg(arg,bareMode).on
   if(bareMode){
@@ -1824,7 +1841,7 @@ s=s.trim();if(!s)return term.prompt()
     `记忆 ${hyBridge.cfg.enabled?`混元 ${hyBridge.cfg.mode} · 自动捕获${autoMemoryOff()?'关':'开'}`:'已关'}（/memory）`,
     `上下文上限 ${Number(ctxConfig.softCapTokens)>0?Math.round(Number(ctxConfig.softCapTokens)/1000)+'k/轮':'按窗口'}`,
     `开机回带 最近 ${RECALL_TURNS} 轮（${RECALL_TURNS*2} 条）· 不超过 ${RECALL_CHARS} 字 · 改 WK_RECALL_TURNS / WK_RECALL_CHARS`,
-    `模式 ${[bareMode?'无痕':'',deepMode?'长文':'',guideChat&&execModel(modelCfg)?'底座协同（思考与回复归主模型）':''].filter(Boolean).join(' · ')||'日常'}`,
+    `模式 ${[bareMode?'无痕':'',deepMode?'长文':'',mutexMode?'抬杠':'',guideChat&&execModel(modelCfg)?'底座协同（思考与回复归主模型）':''].filter(Boolean).join(' · ')||'日常'}`,
     `皮肤 ${term.ink.name} · 搭档 加菲猫统筹 · 欧迪跑腿 · 乔恩审查`,
     `飞书 ${feishu.config.enabled?'在线':'关'} · 面板 /panel`,
     `偏好 ${JSON.stringify(c.preferences)}`,`模型段 ${JSON.stringify(c.models)}`,`别名 ${Object.keys(c.aliases).length} 条`].join('\n'))
@@ -1912,11 +1929,11 @@ s=s.trim();if(!s)return term.prompt()
    }
    if(sub==='add'||sub==='remember'){
     if(!text.trim())return show('用法：/memory add 原话（或 /memory remember 原话）')
-    show('  └ 本地 30B 后台抽取中（CPU 推理约 1–2 分钟，完成后自动入库）…')
-    const r=await hyBridge.add(text)
-    if(r.ids.length)hyBridge.list({limit:1}).then(l=>{hyKnownCount=l.total}).catch(()=>{})
-    const got=r.items.length?formatItemLines(r.items):r.ids.map(id=>id.slice(0,8)+' 已写入').join('\n')
-    return show(`已写入长期记忆（耗时 ${(r.ms/1000).toFixed(1)}s）：\n`+(got||'本句未抽取出需要长期保存的事实（一次性闲聊或指令不会硬塞入库）'))
+    if(!hyBridge.cfg.enabled)return show('长期记忆已关闭（WK_HY_MEMORY=0），没有写入')
+    hyBridge.addAsync(text,{withItems:false}).then(res=>{
+     if(res?.ok)hyBridge.list({limit:1}).then(l=>{hyKnownCount=l.total}).catch(()=>{})
+    })
+    return show(`已扔进长期记忆后台写入队列（当前排队 ${hyBridge.queueDepth} 条）。30B 抽取在后台跑，约 1–2 分钟，不阻塞本轮对话；完成后自动入库，别急着当它已经写完。`)
    }
    if(sub==='list'||sub==='ls'){
     const {items,total}=await hyBridge.list({limit:20})
@@ -2338,7 +2355,7 @@ if(term.ttty){
   :'没连模型'
  const accessLabel=(APPROVAL_MODES.find(x=>x.id===approvalMode)||{}).label||approvalMode
  const memoryText=hyBridge.cfg.enabled?`记忆 开 · 混元 ${hyBridge.cfg.mode}`:'记忆 关'
- const modeFlags=[bareMode?'无痕':deepMode?'长文':(guideChat&&execModel(modelCfg)?'底座协同':'')].filter(Boolean).join(' · ')
+ const modeFlags=[bareMode?'无痕':deepMode?'长文':(guideChat&&execModel(modelCfg)?'底座协同':''),mutexMode?'抬杠':''].filter(Boolean).join(' · ')
  term.printLines(welcome(term.ink,term.cols,null,null,{model:modelShort,remote:!!process.env.WK_REMOTE,access:accessLabel,accessId:approvalMode,memory:memoryText,flags:modeFlags,recall:process.env.WK_NO_RECALL==='1'?0:recallPosts(false),rows:term.rows}));term.renderInput()
 }else show(copy.title+'\n'+copy.hello)
 // 以前这里还有一条三行高的 └ 状态块（面板/记忆/上下文/模式/飞书全塞一行），

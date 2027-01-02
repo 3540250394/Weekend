@@ -1,6 +1,6 @@
 // 远程通道：思考等级 + 统一流式事件状态机 + 重试 + 空闲看门狗 + 非流式降级。
 // 上层（agent-loop / studio）只接收统一的 start/block_start/delta/block_stop/message_delta/message_stop 事件。
-// WK_REASONING 默认 high；WK_MAX_TOKENS 默认 16384；WK_STREAM_IDLE_TIMEOUT_MS 默认 180000。
+// WK_REASONING 默认 high；WK_MAX_TOKENS 默认 16384；WK_STREAM_IDLE_TIMEOUT_MS 默认 45000。
 import {monitor,withRetry,classifyStop,openAIFrameEvents,newStreamState,closeStreamOnEof,sseLines,consumeStream} from './stream-protocol.mjs'
 export function remoteChat(model,base,key,options={}){
  const endpoint=new URL(String(base).replace(/\/+$/,'')+'/chat/completions')
@@ -20,8 +20,11 @@ export function remoteChat(model,base,key,options={}){
   const onEvent=typeof req.onEvent==='function'?req.onEvent:()=>{}
   const ctrl=new AbortController()
   const combined=signal?AbortSignal.any([signal,ctrl.signal]):ctrl.signal
+  const firstByteTimeoutMs=Number(options.firstByteTimeoutMs??process.env.WK_RESPONSE_TIMEOUT_MS??45000)||45000
+  const nonStreamTimeoutMs=Number(options.nonStreamTimeoutMs??process.env.WK_NONSTREAM_TIMEOUT_MS??180000)||180000
   let response,idleFired=false
   const mon=monitor({
+   ...(Number(options.streamIdleTimeoutMs)>0?{idleMs:Number(options.streamIdleTimeoutMs)}:{}),
    onStall:info=>onEvent({type:'stall',...info}),
    onIdle:info=>{
     idleFired=true;onEvent({type:'idle',...info})
@@ -29,15 +32,48 @@ export function remoteChat(model,base,key,options={}){
     Promise.resolve().then(()=>response?.body?.cancel()).catch(()=>{})
    }
   })
+  const fromNonStream=async r=>{
+   if(!r.ok){await r.body?.cancel();throw Error('模型服务 HTTP '+r.status)}
+   const j=await r.json(),choice=j.choices?.[0]||{},m=choice.message||{}
+   const tcs=Array.isArray(m.tool_calls)?m.tool_calls.map(t=>({id:t.id,name:t.function?.name,arguments:t.function?.arguments??''})):[]
+   if(m.content)await onText(m.content)
+   return {text:m.content||'',thinking:'',toolCalls:tcs,usage:j.usage??null,stopReason:choice.finish_reason,messages:[]}
+  }
   try{
   const extra={...thinkingOf(),...(Number.isFinite(req.maxOutputTokens)&&req.maxOutputTokens>0?{max_tokens:req.maxOutputTokens}:{}),...(Array.isArray(req.tools)&&req.tools.length?{tools:req.tools}:{})}
   // effectiveExtra 记录当前真正可用的请求附加参数；400/422 降级只剥 reasoning_effort，绝不把 tools / max_tokens 一起丢光（审计 #24）
   let effectiveExtra={...extra}
-  const post=(add,stream,sig=combined)=>fetch(endpoint,{method:'POST',redirect:'error',signal:sig,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:current(),messages,stream,
-   // 主动请求 include_usage：并要求流式状态机在独立 usage 尾帧到达后再结算 message_stop
-   ...(stream?{stream_options:{include_usage:true}}:{}),...add})})
-  const request=(add,stream,sig)=>withRetry(()=>post(add,stream,sig),{signal:sig||combined,onRetry:info=>onEvent({type:'retry',...info})})
-  response=await request(effectiveExtra,true)
+  const post=(add,stream,sig=combined,timeoutMs=firstByteTimeoutMs)=>{
+   const tctrl=new AbortController()
+   let timedOut=false
+   const timer=setTimeout(()=>{timedOut=true;tctrl.abort()},timeoutMs)
+   timer.unref?.()
+   const sig2=sig?AbortSignal.any([sig,tctrl.signal]):tctrl.signal
+   return fetch(endpoint,{method:'POST',redirect:'error',signal:sig2,headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({model:current(),messages,stream,
+    // 主动请求 include_usage：并要求流式状态机在独立 usage 尾帧到达后再结算 message_stop
+    ...(stream?{stream_options:{include_usage:true}}:{}),...add})})
+    .catch(e=>{
+     if(timedOut&&!sig?.aborted)throw Object.assign(Error(`${stream?'流式':'非流式'}请求 ${Math.round(timeoutMs/1000)}s 没回响应`),{code:'MODEL_TIMEOUT'})
+     throw e
+    }).finally(()=>clearTimeout(timer))
+  }
+  const request=(add,stream,sig,timeoutMs=firstByteTimeoutMs)=>withRetry(()=>post(add,stream,sig??combined,timeoutMs),{signal:sig||combined,onRetry:info=>onEvent({type:'retry',...info})})
+  let headerTimeoutErr=null
+  try{response=await request(effectiveExtra,true,combined,firstByteTimeoutMs)}
+  catch(e){if(e?.code==='MODEL_TIMEOUT'&&!combined.aborted)headerTimeoutErr=e;else throw e}
+  if(headerTimeoutErr){
+   // 上游连响应头都不回：别原地干等，直接换非流式新开一枪（保留 tools / max_tokens）。
+   onEvent({type:'fallback',reason:headerTimeoutErr.message})
+   const fallbackSig=signal??new AbortController().signal
+   const r=await request(effectiveExtra,false,fallbackSig,nonStreamTimeoutMs)
+   const acc=await fromNonStream(r)
+   const stopError=classifyStop(acc.stopReason)
+   if(stopError){const err=Error(stopError);err.partial=acc.text;err.stopReason=acc.stopReason;if(acc.stopReason==='length'||acc.stopReason==='max_tokens')err.code='MAX_OUTPUT_TOKENS';else if(acc.stopReason==='model_context_window_exceeded')err.code='CONTEXT_TOO_LONG';throw err}
+   if(!acc.text.trim()&&!acc.toolCalls.length)throw Error('模型断流或未返回正文')
+   generate.lastUsage=acc.usage
+   generate.lastStream={...mon.stats(),blocks:0,stopReason:acc.stopReason,didFallBackToNonStreaming:true,toolCalls:acc.toolCalls.length}
+   return req.meta?{content:acc.text,toolCalls:acc.toolCalls.length?acc.toolCalls:null,usage:acc.usage,model:current()}:acc.text
+  }
   if(!response.ok){
    let detail=''
    try{detail=(await response.text()).slice(0,600)}catch{}
@@ -93,7 +129,7 @@ export function remoteChat(model,base,key,options={}){
    if(!(e.code==='STREAM_IDLE'||combined.aborted&&ctrl.signal.aborted||e.message==='模型断流，未完成'||netDrop&&!signal?.aborted))throw e
    mon.stop();onEvent({type:'fallback',reason:e.message})
    // 非流式兜底同样保留 tools 与 max_tokens（沿用本次已验证可用的 effectiveExtra），绝不裸聊（审计 #24）
-   const r=await request(effectiveExtra,false,signal??new AbortController().signal)
+   const r=await request(effectiveExtra,false,signal??new AbortController().signal,nonStreamTimeoutMs)
    if(!r.ok){await r.body?.cancel();throw Error('模型服务 HTTP '+r.status)}
    const j=await r.json(),choice=j.choices?.[0]||{},m=choice.message||{}
    const tcs=Array.isArray(m.tool_calls)?m.tool_calls.map(t=>({id:t.id,name:t.function?.name,arguments:t.function?.arguments??''})):[]

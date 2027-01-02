@@ -44,6 +44,15 @@
 
 <img src="docs/images/cost.png" width="900" alt="发布任务的实际花费对比">
 
+## 1.5.1 更新了什么
+
+一句话：**加菲猫不再把话说一半，也不再对着卡死的模型干瞪眼。**
+
+- **新增 `/抬杠` 模式（互斥推理）**：遇到好几个解释打架、或者它想随便挑一个草草结案时，先按灵境那套把「亲眼看到的」和「猜的」分开，调用 `lingjing` MCP 的 `diag/run/xverify` 挨个验；没收工具、真去打回，但每个问题最多拦两回，闲聊和写代码不折腾。新增 `src/cli/mutex-mode.mjs`、`src/core/mutex-gate.mjs`，命令在菜单、`/help`、Tab 补全三处都露脸。
+- **记忆写入不再堵聊天**：`/memory add` 以前嘴上说「后台抽取中」，实际整轮都在等本地 30B，一卡就是几分钟；现在真丢进后台队列立刻返回，`/memory status/search/list` 也只查已经热着的服务，不再为查一条记忆冷启动 30B。
+- **模型卡流会自己换路**：原来要干等 180 秒才动，现在流式 45 秒没动静就切非流式重试；连响应头都不回也有 45 秒首包超时兜底，保留 `tools` 和 `max_tokens`，不再让界面挂着「停顿 152s」。阈值可用 `WK_STREAM_IDLE_TIMEOUT_MS`、`WK_RESPONSE_TIMEOUT_MS`、`WK_NONSTREAM_TIMEOUT_MS` 改。
+- **工具前的过渡话不再被吞**：模型先说的「这一步我去核对一下」会正经落进主屏，不再只活在预览块里，最终回答也就不会从半句「而且……」莫名其妙开头。新增 `tests/step-boundary-text.test.mjs` 与 `tests/stream-idle-fallback.test.mjs` 盯住这两类回归。
+
 ## 1.5.0 更新了什么
 
 一句话：**代码从摊一桌子收进十二个抽屉，加菲猫也不再原地转圈啃同一份文件。**

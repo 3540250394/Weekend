@@ -161,6 +161,7 @@ export class Terminal extends EventEmitter{
     this.ink=palette(this.ttty&&!process.env.NO_COLOR)
     this.usageNote='' // 状态行一格：无用量之类的小数据
     this.compactNote='' // 状态行一格：压缩水位，跟 usageNote 一样只放数据
+    this.mutexNote='' // 状态行一格：抬杠模式是否醒着，只放短标记
     this.views=new Map()
     this.viewport=new Viewport()
     this.views.set(prompt,this.viewport)
@@ -220,6 +221,14 @@ export class Terminal extends EventEmitter{
     const next=String(text||'')
     if(this.compactNote===next)return this
     this.compactNote=next
+    try{this.renderInput()}catch{}
+    return this
+  }
+  // 抬杠模式的一格短标记（「抬杠」）：开关由 /抬杠 控制，空串清除。
+  setMutexNote(text=''){
+    const next=String(text||'')
+    if(this.mutexNote===next)return this
+    this.mutexNote=next
     try{this.renderInput()}catch{}
     return this
   }
@@ -982,7 +991,7 @@ export class Terminal extends EventEmitter{
     const summary=active.filter(x=>x.state!=='待答').filter(x=>x.state!=='done').map(x=>x.state+': '+x.text)
     const count=active.filter(x=>x.state==='done').length
     if(count&&this.expanded)summary.push(`完成 ${count} · /details`)
-    const status=[hint,this.usageNote,this.compactNote,this.files.length&&`附件 ${this.files.length} · /files`,this.waitLabel?.(),selected&&`引用 ${selected.actor} #${selected.id}`,this.block?.progress,...summary].filter(Boolean).join(' · ')
+    const status=[hint,this.usageNote,this.compactNote,this.mutexNote,this.files.length&&`附件 ${this.files.length} · /files`,this.waitLabel?.(),selected&&`引用 ${selected.actor} #${selected.id}`,this.block?.progress,...summary].filter(Boolean).join(' · ')
     const styled=this.menuSource&&this.ttty&&this.cols>=34&&this.rows>=12
     const p=this.menuSource?'> ':this.promptText
     const rows=visualRows(this.draft,this.cols,p,'  ')

@@ -226,6 +226,13 @@ export class HyMemoryBridge {
     return this._json('GET', '/info', undefined, timeoutMs)
   }
 
+  // 只读操作只认已经热着的服务：绝不为 status/search/list 冷启动 30B 写入模型把聊天卡死。
+  async ensureHot() {
+    if (!this.cfg.enabled) throw new Error('Hy-Memory 已关闭（WK_HY_MEMORY=0）')
+    if (!(await this.health(600))) throw new Error('Hy-Memory 服务未运行；先用 /memory start 拉起（只读操作不会冷启动模型）')
+    return { ok: true, started: false, baseUrl: this.baseUrl, port: this.cfg.port }
+  }
+
   async ensureServer({ startTimeoutMs = 60000 } = {}) {
     if (!this.cfg.enabled) throw new Error('Hy-Memory 已关闭（WK_HY_MEMORY=0）')
     if (await this.health(1000)) {
@@ -359,7 +366,7 @@ export class HyMemoryBridge {
   async search(query, { limit = 6, minScore = 0.4, timeoutMs = 10000 } = {}) {
     const q = String(query || '').trim()
     if (!q) return { memories: [] }
-    await this.ensureServer()
+    await this.ensureHot()
     // 只传单个 query：SDK default light search，零 LLM 调用
     return this._json('POST', '/api/v1/search', {
       query: q, user_ids: [this.cfg.userId], limit, min_score: minScore,
@@ -379,13 +386,13 @@ export class HyMemoryBridge {
   }
 
   async list({ limit = 20, offset = 0, userId = this.cfg.userId } = {}) {
-    await this.ensureServer()
+    await this.ensureHot()
     const res = await this._json('POST', '/api/v1/list', { user_id: userId, limit, offset }, 15000)
     return extractList(res)
   }
 
   async get(id) {
-    await this.ensureServer()
+    await this.ensureHot()
     return this._json('GET', `/api/v1/memories/${encodeURIComponent(String(id))}`, undefined, 10000)
   }
 
@@ -402,7 +409,7 @@ export class HyMemoryBridge {
   }
 
   async profile(userId = this.cfg.userId) {
-    await this.ensureServer()
+    await this.ensureHot()
     return this._json('POST', '/api/v1/user_profile', { user_id: userId }, 20000)
   }
 

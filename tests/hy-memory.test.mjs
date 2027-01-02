@@ -189,6 +189,40 @@ test('检索与增删改查：search 单 query 零改写负载，recallText 失�
  assert.equal(await bDead.recallText('任何词'), '')
 })
 
+test('只读操作只查热服务：服务没起时快速报错，不冷启动 30B 写入模型', async () => {
+ let spawned = 0
+ const b = new HyMemoryBridge({
+  config: baseCfg(),
+  fetchImpl: async () => { throw new Error('connect ECONNREFUSED') },
+  spawnImpl: () => { spawned++; throw new Error('只读操作不应 spawn') },
+ })
+ await assert.rejects(() => b.search('偏好'), /\/memory start/)
+ await assert.rejects(() => b.list({ limit: 8 }), /\/memory start/)
+ await assert.rejects(() => b.profile(), /\/memory start/)
+ assert.equal(spawned, 0)
+})
+
+test('后台写入立即计入队列，addAsync 不阻塞调用方', async () => {
+ let release
+ const gate = new Promise(r => { release = r })
+ const b = new HyMemoryBridge({
+  config: baseCfg(),
+  fetchImpl: async url => {
+   if(String(url).endsWith('/healthz')) return jsonRes({status:'ok'})
+   if(String(url).endsWith('/info')) return jsonRes({name:'hy-memory-server'})
+   if(String(url).endsWith('/api/v1/add')) { await gate; return jsonRes({memory_id:'m1'}) }
+   throw new Error('unexpected ' + url)
+  },
+ })
+ const pending = b.addAsync('记住爹味偏好', { withItems: false })
+ assert.equal(b.queueDepth, 1)
+ assert.equal(typeof pending.then, 'function')
+ release()
+ const res = await pending
+ assert.equal(res.ok, true)
+ assert.equal(b.queueDepth, 0)
+})
+
 test('终端界面三处可见：/memory 在 lookup、helpText、Tab 补全、模型动作目录里都指向新 SDK 用法', () => {
  const meta = lookup('/memory')
  assert.ok(meta, '/memory 必须注册')

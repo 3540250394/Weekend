@@ -32,6 +32,7 @@ import {compactMessages,parseCompactInstruction,resolveCompactInstruction,should
 import {StreamingToolExecutor} from '../tools/tool-executor.mjs'
 import {AGENT_TOOL_NAMES,COORDINATOR_SYSTEM} from '../agents/subagent-runtime.mjs'
 import {GATE_SPECS,GATE_TOOL_NAMES,shouldGateMcp,runGate,indexLine} from '../tools/mcp-gate.mjs'
+import {hasLingjingCall,mutexNudgeText,MUTEX_MAX_HOLDS} from './mutex-gate.mjs'
 import {aiActionCatalog} from '../cli/command-registry.mjs'
 import {skillIndexPrompt,activeSkillsPrompt,isPonytailOffPrompt,deactivateSkill} from '../cli/skill-loader.mjs'
 import {TERMINAL_REASONS,DEFAULT_POLICY,createEvolution,verifyPolicy} from '../workflow/workflow-engine.mjs'
@@ -137,7 +138,7 @@ export function overlapLength(ranges,[a,b]){
 }
 
 let ACTION_CATALOG_CACHE=null,sharedStore=null
-export async function agent({root,prompt,generate,signal,approve=async()=>false,emit=()=>{},checkpoint=async()=>{},streamCheckpointMs,updates=[],onSteerApplied=null,askUser=null,onMaxRounds=null,identity='',fresh=false,history=[],context={},contextPolicy={},tools:toolList,permissions,maxRounds=+(process.env.WK_MAX_ROUNDS||500)||500,minDeepChars=MIN_DEEP_CHARS,expansionNudge='',noTools=false,results:resultStoreParam,now=Date.now,window,timeoutMs,onContext,host,coordinator=false,agents=null,mcp=null,stopHooks=[],tokenBudget=0,fallbackGenerate=null,reactiveCompact=null,returnMeta=false,maxTokensRecovery=true,compactInstruction='',autoCompact=true,autoCompactPct=80,compactModel='',gateReview=null,routeReview=null,extraRoots=null,scope=null,additionalDirs=null,evolution=null,onTerminal=null,onUsage=null,slashMenu=true,memoryText='',reportInspiration=null,readInspiration=null,mainGenerate=null,brainGenerate=null,onConsciousness=null,onExperience=null,experienceRecall=null}={}){
+export async function agent({root,prompt,generate,signal,approve=async()=>false,emit=()=>{},checkpoint=async()=>{},streamCheckpointMs,updates=[],onSteerApplied=null,askUser=null,onMaxRounds=null,identity='',fresh=false,history=[],context={},contextPolicy={},tools:toolList,permissions,maxRounds=+(process.env.WK_MAX_ROUNDS||500)||500,minDeepChars=MIN_DEEP_CHARS,expansionNudge='',noTools=false,results:resultStoreParam,now=Date.now,window,timeoutMs,onContext,host,coordinator=false,agents=null,mcp=null,stopHooks=[],tokenBudget=0,fallbackGenerate=null,reactiveCompact=null,returnMeta=false,maxTokensRecovery=true,compactInstruction='',autoCompact=true,autoCompactPct=80,compactModel='',gateReview=null,routeReview=null,mutexReview=null,mutexMaxHolds=MUTEX_MAX_HOLDS,extraRoots=null,scope=null,additionalDirs=null,evolution=null,onTerminal=null,onUsage=null,slashMenu=true,memoryText='',reportInspiration=null,readInspiration=null,mainGenerate=null,brainGenerate=null,onConsciousness=null,onExperience=null,experienceRecall=null}={}){
  const lens=unveil(prompt,history)
  // ponytail 自带边界约定：用户说 "stop ponytail" / "normal mode" 时立即关掉持续生效的精简规则
  if(isPonytailOffPrompt(prompt))deactivateSkill('ponytail')
@@ -175,7 +176,7 @@ export async function agent({root,prompt,generate,signal,approve=async()=>false,
  const compactActionLine='\n【内置功能】斜杠功能统一用 action 工具调用（name 为斜杠后的功能名，args 为参数），不要反问用户敲命令；普通读写代码直接读改文件。'
  const actionGuide=!noTools&&slashMenu?(Number(model.windowTokens)<=16000?compactActionLine:('\n【内置功能（只用 action 工具自行调用，用户不需要记任何指令）】\n'+ACTION_CATALOG_CACHE+'\n用户明确要求用某个斜杠功能时直接调用 action（name 为斜杠后的功能名，args 为参数）；普通读代码/改代码/写稿任务直接读文件改文件即可，别为了走流程硬绕 /goal /plan。'+
  '\n【目标纪律】只有用户真正开启 /goal 目标流程时才适用：绝不自行调用 goal done，完成与否由伟大的加菲猫大人拍板。用户明确说卡住了想休息时，允许停下来问一句。'+
- '\n【长期记忆纪律】用户明确说出的稳定偏好与项目事实，宿主自动入库并在后续对话注入；发现未入库的稳定偏好可用 action 调 memory add <原话> 补记，禁止把猜测写成事实。')):''
+ '\n【长期记忆纪律】用户明确说出的稳定偏好与项目事实，宿主自动入库并在后续对话注入；发现未入库的稳定偏好可用 action 调 memory add 原话 补记（该命令立即入后台队列，不等 30B 抽取，别谎称已写入完成），禁止把猜测写成事实。')):''
  const memoryDiscipline=!noTools?'\n【记忆删除纪律】用户要求删除/忘掉记忆时严禁只嘴上答应：调用 memory_manage（先 overview/search 定位上下文、长期库或人格层，再 forget_ids/clear_context/purge_history），拿前后计数凭据后才可汇报；只清了上下文就明说本地存档未物理删除。拿不准操作结果用 runtime_inspect 自查。':''
  let system=''
  const sessionRules=[]
@@ -476,7 +477,7 @@ export async function agent({root,prompt,generate,signal,approve=async()=>false,
  }
  // 校准系数：真实 prompt_tokens ÷ 本地估算。1 表示估得准，1.3 表示估少了三成。
  let built,expansions=0,lastRound=1,usedTokens=0,liveTokens=0,liveTokensEst=false,autoCompactCount=0,lastText='',didCompact=false
- let gen=generate,maxTokensOverride=null,recovery=0,fellBack=false,reactiveUsed=false,budgetNudges=0,waitRounds=0,nudges=0,gateHolds=0
+ let gen=generate,maxTokensOverride=null,recovery=0,fellBack=false,reactiveUsed=false,budgetNudges=0,waitRounds=0,nudges=0,gateHolds=0,mutexHolds=0
  // 流式状态机反馈：首字延迟、工具参数预览、停滞/重试/降级，交给宿主实时打字机输出
  const previewed=new Set()
  let firstByte=false,roundStarted=Date.now(),thinkChars=0,lastThinkEmit=0
@@ -729,7 +730,7 @@ export async function agent({root,prompt,generate,signal,approve=async()=>false,
   // 原生工具调用：立刻交给并发执行器（只读/MCP 并行≤10，写入/命令严格串行）
   if(toolCalls){
    flushThinkTitle()
-   if(text){if(holdingDraft){holdingDraft=false;draftHold=''}await onDelta(text);emit('步边界',{type:'tools',round,text:''})}
+   if(text){if(holdingDraft){holdingDraft=false;draftHold=''}await onDelta(text);emit('步边界',{type:'tools',round,text})}
    else{if(holdingDraft){holdingDraft=false;draftHold=''}emit('步边界',{type:'tools',round,text:purposeNoteForBatch(toolCalls,toolTrail,readCoverage)})}
    // 防打转只统计「当前可用工具」批次：模型幻觉调用 __noop 等不可用工具时不触发全局刹车没收真工具
    const hasAllowedCall=toolCalls.some(c=>allowed.has(canonicalToolName(c.name))||lazyMcp&&GATE_TOOL_NAMES.has(c.name)||mcpNames.has(c.name))
@@ -906,6 +907,20 @@ export async function agent({root,prompt,generate,signal,approve=async()=>false,
     emit('状态',expansion?(explicitLongForm?'交付不足，继续深挖补证':'门卫关门：补写关键遗漏'):'Token 预算未用尽，继续推进')
     continue
    }
+   // 抬杠硬闸（/抬杠）：宿主注入 mutexReview 才存在。已调过灵境、拦截预算用尽、最后一轮都不再拦。
+   // 与收尾门卫的关键区别：打回后不设 expandOnly——下一轮必须保留工具，模型才能真的去调 mcp__lingjing__*。
+   if(typeof mutexReview==='function'&&mutexHolds<mutexMaxHolds&&round<maxRounds-1&&!hasLingjingCall(messages)){
+    let mv=null
+    try{mv=await mutexReview({prompt,text,round,signal})}catch(e){if(signal?.aborted)throw e;mv=null}
+    const mutexHold=mv?.need===true
+    try{emit('门控',{gate:'抬杠',decision:mutexHold?'hold':'open',reason:String(mv?.reason||'').slice(0,60),model:String(mv?.by||'')})}catch{}
+    if(mutexHold){
+     mutexHolds++
+     messages=[...messages,...(text?[{role:'assistant',content:text}]:[]),{role:'user',isMeta:true,content:mutexNudgeText(mv)}]
+     emit('状态',`抬杠拦了一下：先让灵境验一遍再结案（${mutexHolds}/${mutexMaxHolds}）`)
+     continue
+    }
+   }
    // 停止钩子：外部可阻止收尾，直接给出 stop_hook_prevented
    for(const hook of Array.isArray(stopHooks)?stopHooks:[]){
     let verdict=null;try{verdict=await hook({text,round,messages,usage:usedTokens})}catch{}
@@ -938,7 +953,7 @@ export async function agent({root,prompt,generate,signal,approve=async()=>false,
   const q=intent.q
   flushThinkTitle()
   if(!allowed.has(q.tool)){messages=[...messages,{role:'assistant',content:text},{role:'user',content:JSON.stringify({tool:q.tool,error:'当前角色不可用该工具'})+'\n该工具当前不可用，请直接回答。'}];continue}
-  if(text)emit('步边界',{type:'tools',round,text:''});else emit('步边界',{type:'tools',round,text:purposeNoteForBatch([{name:q.tool,arguments:q}],toolTrail,readCoverage)})
+  emit('步边界',{type:'tools',round,text:purposeNoteForBatch([{name:q.tool,arguments:q}],toolTrail,readCoverage)})
   messages=[...messages,{role:'assistant',content:text}];emit('状态',`调用 ${q.tool} ${q.path||q.name||''}`)
   const jsonToolId=`c-${round}-json`
   emit('工具',{phase:'start',id:jsonToolId,name:q.tool,args:{...q},isMcp:false})
